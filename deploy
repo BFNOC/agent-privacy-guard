@@ -10,10 +10,32 @@ exec 9>"$root/deploy.lock"
 flock -n 9 || { echo "Deployment already running" >&2; exit 1; }
 
 activate() {
-    local path="$1"
+    local path="$1" retiring state settings
     test -x "$path/privacy"
+    retiring="$(readlink "$root/current" || true)"
+    if [[ "$retiring" == "$path" ]]; then
+        return
+    fi
+    if [[ "$retiring" == "$root"/releases/* && -f "$retiring/service.go" ]]; then
+        # Preserve an explicitly resident pool and its limits across tested upgrades.
+        state="$("$retiring/privacy" status)"
+        settings="$(python3 -I -c '
+import json, sys
+s = json.load(sys.stdin)
+if s["running"] and not s["idle_seconds"]:
+    print(s["text_workers"], s["image_workers"], s["queue_limit"])
+' <<< "$state")"
+        if [[ -n "$settings" && -f "$path/service.go" ]]; then
+            local texts images queue
+            read -r texts images queue <<< "$settings"
+            "$path/privacy" start --text-workers "$texts" --image-workers "$images" --max-queue "$queue"
+        fi
+    fi
     ln -s "$path" "$root/next.$$"
     mv -Tf "$root/next.$$" "$root/current"
+    if [[ "$retiring" == "$root"/releases/* && -f "$retiring/service.go" ]]; then
+        "$retiring/privacy" stop >/dev/null || echo "Check the previous worker manually" >&2
+    fi
     echo "Active release: $path"
 }
 
@@ -39,6 +61,7 @@ update() {
       ./magpie build
       python3 -I test/test_sync.py
       python3 -I test/check.py
+      python3 -I test/service.py
       HOME="$stage/.cache" python3 -I plugins/claude-code/tests/test_guard.py
       # The runtime needs only the image tag, not the model downloads.
       rm -f -- .cache/*.zip
@@ -68,7 +91,11 @@ case "${1:-}" in
     disable) systemctl --user disable --now agent-privacy-guard.timer ;;
     rollback)
         previous="$(readlink "$root/previous")"
-        "$previous/privacy" text --no-words <<< "rollback check" >/dev/null
+        probe=()
+        if [[ -f "$previous/service.go" ]]; then
+            probe=(--mode once)
+        fi
+        "$previous/privacy" text "${probe[@]}" --no-words <<< "rollback check" >/dev/null
         activate "$previous"
         echo "Disable the timer to stay on this release." ;;
     *) echo "Usage: ./deploy {update|enable|disable|rollback}" >&2; exit 2 ;;
