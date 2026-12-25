@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     app.mkdir()
     for name in ("privacy", "magpie.lock.json"):
         shutil.copy2(BUILD / name, app / name)
+    shutil.copy2(ROOT / "claude-preview", app / "claude-preview")
     rev = json.loads((app / "magpie.lock.json").read_text())["commit"]
     (app / ".cache").mkdir()
     shutil.copy2(BUILD / ".cache" / ("image-" + rev), app / ".cache")
@@ -141,9 +142,35 @@ else:
         assert "【邮箱】" in filtered and "【凭据】" in filtered
         assert [raw[i:i+n] for tag,i,n in offsets] == ["测试词甲","测试词","ABC-portal"]
         assert filtered.count(offsets[0][0]) == 2
+        other = home / "custom words"
+        other.write_text("专用词条\n")
+        result = subprocess.check_output([app / "claude-preview", other],
+                                         input="专用词条".encode(), env=env, cwd=home)
+        assert "【私密词1】" in result.decode()
+        assert not bridge({"mention":str(words)})["allowed"]
+        other.write_text("测试词甲")
+        assert not bridge({"mention":str(other)})["allowed"]
+        other.write_text("plain text")
+        assert bridge({"mention":str(other)})["allowed"]
+        large = "x"*70000
+        assert bridge({"texts":[large],"model":False})["rows"][0][0] == large
         bridge({"texts":["a"*65537]}, ok=False)
         bridge({"texts":["x"],"dictionary":"changed"}, ok=False)
         print("PASS native dictionary offsets, overlap, one-way credentials and limit checks")
+        words.write_text("temp\n邮箱\n")
+        text, spans = bridge({"texts":["TEMP user@example.test"]})["rows"][0]
+        assert not spans and "TEMP" not in text and "邮箱" not in text
+        words.write_text("测试词甲\n")
+        adjacent = "{{TEMP_abcdefghijklmnop}}测试词甲"
+        protected, spans = bridge({"texts":[adjacent]})["rows"][0]
+        assert "测试词甲" not in protected and len(spans) == 1
+        assert not bridge({"audit": ["测试词甲"]})["allowed"]
+        assert bridge({"audit": [protected]})["allowed"]
+        reminder = "<system-reminder>\nAttribution for git commits\n<noreply@anthropic.com>"
+        assert bridge({"audit":[reminder]})["allowed"]
+        for private in ("测试词甲", "user@example.test"):
+            assert not bridge({"audit":[reminder+" "+private]})["allowed"]
+        run("claude", "--native", "--append-system-prompt", "private", ok=False)
         words.unlink()
         words.symlink_to(home / "missing")
         run("claude", ok=False)

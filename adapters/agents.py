@@ -19,14 +19,16 @@ CLIENTS = ("claude", "codex", "pi", "opencode", "grok", "agy")
 
 
 class Filter:
-    def __init__(self):
+    def __init__(self, words=None):
         sys.path.insert(0, str(PLUGIN))
         import guard
-        self.words = guard.WORDS
+        self.words = words or guard.WORDS
+        if words is not None and not words.is_file():
+            raise SystemExit("Dictionary not found.")
         if self.words.is_symlink() or (self.words.exists() and
                 (not self.words.is_file() or self.words.stat().st_size > 262144)):
             raise SystemExit("Invalid private dictionary.")
-        self.masker = guard.Masker()
+        self.masker = guard.Masker(self.words)
         self.dictionary = ["-w", self.words] if self.words.exists() else ["--no-words"]
         if not self.words.exists():
             print("No private dictionary. Names and places may be missed.", file=sys.stderr)
@@ -86,7 +88,7 @@ def claude_mod(plugin, env):
                 disabled = json.loads(settings.read_text(encoding="utf-8-sig")).get("disableAllHooks")
             except (AttributeError, ValueError):
                 raise SystemExit("Could not verify hook settings. Check settings.json before using native mode.")
-            if disabled:
+            if disabled is not None and disabled is not False:
                 raise SystemExit("Hooks are disabled. Native privacy mode requires active plugins.")
 
     version = re.search(r"(\d+)\.(\d+)\.(\d+)", check(["claude", "--version"]))
@@ -154,7 +156,7 @@ def reply(agent, result):
         events = (json.loads(line) for line in text.splitlines() if line.strip())
         parts = [e["result"]["response"] for e in events if e.get("event") == "result"
                  and e.get("result", {}).get("status") == "SUCCESS"]
-        if len(parts) != 1:
+        if len(parts) != 1 or not isinstance(parts[0], str):
             raise SystemExit("Missing successful agy response.")
         text = parts[0]
     text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07)", "", text).strip()
@@ -170,7 +172,10 @@ def main():
     group.add_argument("--preview", action="store_true", help="local text preview only, no client needed")
     group.add_argument("--native", action="store_true", help="selected hooks only, Claude Code, Pi or OpenCode")
     group.add_argument("--mask-output", action="store_true", help="filter final stdout locally before display")
+    p.add_argument("--words", type=Path, help="override the dictionary for local preview")
     args = p.parse_args()
+    if args.words is not None and args.client != "preview":
+        p.error("--words is for local preview only")
     client = args.client
     if client == "preview" and (args.native or args.mask_output):
         p.error("preview only reads stdin")
@@ -179,7 +184,7 @@ def main():
         raise SystemExit(f"Install {client} first or use --preview.")
     if args.native:
         return native(client)
-    guard = Filter()
+    guard = Filter(args.words)
     chat = sys.stdin.isatty() and client == "claude" and not preview
     session = str(uuid.uuid4()) if chat else None
     resume = False

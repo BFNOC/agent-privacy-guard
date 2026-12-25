@@ -39,6 +39,16 @@ class Handler(BaseHTTPRequestHandler):
         block = ({"type": "tool_use", "name": "Bash" if bash else "Read", "id": "toolu_test",
                   "input": {"command": "cat fixture.txt"} if bash else {"file_path": str(Path("fixture.txt").absolute())}}
                  if tool else {"type": "text", "text": "TEST_OK"})
+        if "guard-write-" in messages and "tool_result" not in messages:
+            tool = True
+            clean = "guard-write-clean" in messages
+            block = {"type":"tool_use", "name":"Write", "id":"toolu_test",
+                     "input":{"file_path":str(Path("clean.txt" if clean else "label.txt").absolute()),
+                              "content":"safe-content" if clean else "{{TEMP_aaaaaaaaaaaaaaaa}}"}}
+        if "guard-grep-fixture" in messages and "tool_result" not in messages:
+            tool = True
+            block = {"type": "tool_use", "name": "Grep", "id": "toolu_test",
+                     "input": {"pattern": "contact", "path": str(Path("fixture.txt").absolute()), "output_mode": "content"}}
         if "echo-apg" in messages and not tool:
             tags = re.findall(r"\{\{TEMP_[a-z2-7]{16}\}\}", messages)
             if tags:

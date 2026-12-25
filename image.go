@@ -33,9 +33,9 @@ func compact(s string) string {
 			return -1
 		}
 		if r >= 0xff01 && r <= 0xff5e {
-			return r - 0xfee0
+			r -= 0xfee0
 		}
-		return r
+		return unicode.ToLower(r)
 	}, s)
 }
 
@@ -91,8 +91,18 @@ func hits(ll []line, o redact.Options, requireAll bool) []bool {
 	combined := all.String()
 	for _, term := range o.Words {
 		term = compact(term)
-		if requireAll && (term == "" || !strings.Contains(combined, term)) {
-			stop("required term not recognized")
+		if requireAll {
+			// Never certify a match assembled from unrelated parts of the page.
+			found := false
+			for _, l := range ll {
+				if term != "" && strings.Contains(compact(l.s), term) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				stop("required term not recognized in a single OCR line")
+			}
 		}
 		if len(term) == 0 {
 			continue

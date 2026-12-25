@@ -11,10 +11,12 @@ RUN go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/fi
 FROM scratch AS runtime
 ARG MAGPIE_LOCK
 ARG MODELS_LOCK
+ARG SOURCE_LOCK
 LABEL org.opencontainers.image.source="https://github.com/BFNOC/agent-privacy-guard" \
       org.opencontainers.image.description="Offline text and screenshot redaction. Mount verified local weights at /models." \
       org.opencontainers.image.licenses="MIT" \
       io.github.bfnoc.protocol="APG1" \
+      io.github.bfnoc.source-lock=$SOURCE_LOCK \
       io.github.bfnoc.magpie-lock=$MAGPIE_LOCK \
       io.github.bfnoc.models-lock=$MODELS_LOCK
 COPY --chmod=0555 licenses/ /licenses/

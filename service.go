@@ -128,7 +128,11 @@ func exchange(r io.Reader, w io.Writer, s *service) bool {
 		}
 		defer release()
 		conn := w.(net.Conn)
-		conn.SetDeadline(time.Now().Add(20 * time.Second))
+		timeout := 20 * time.Second
+		if mode != 'T' {
+			timeout = 120 * time.Second
+		}
+		conn.SetDeadline(time.Now().Add(timeout))
 		if _, err := io.WriteString(w, "+"); err != nil {
 			return false
 		}

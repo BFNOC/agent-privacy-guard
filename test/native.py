@@ -98,7 +98,18 @@ def exercise():
         seen = Path("/tmp/observed").read_text()
         assert b in seen and not any(w in seen for w in words)
         print("PASS native /privacy, overlapping names, two turns, context, hook observer, screen restore", flush=True)
+        os.write(fd, b"/clear")
+        drain(fd, .6)
+        os.write(fd, b"\r")
+        drain(fd, 1.5)
+        calls.clear()
+        send(fd, "echo-apg 青柠松塔", "REPLY_青柠松塔")
+        fresh = re.search("echo-apg (" + pattern + ")", check_requests()).group(1)
+        assert fresh != b
+        print("PASS /clear discards aliases", flush=True)
         before = len(calls)
+        send(fd, "/compact 青柠松塔", "refused command arguments")
+        assert len(calls) == before
         dictionary.rename(home / "removed")
         send(fd, "third-apg 青柠松塔", "Local privacy check failed")
         assert len(calls) == before
@@ -120,9 +131,57 @@ def exercise():
 try:
     exercise()
     (home / "removed").rename(dictionary)
-    for tool, allowed in [("read", "Read"), ("bash", "Bash(cat fixture.txt)")]:
+    # A non-Mod session really sent the fixture. Resuming it with the Mod
+    # must not send the old value to the loopback service a second time.
+    (home / "CLAUDE.md").write_text("Clean old project instructions")
+    for index, prompt in enumerate(("historic 青柠松塔", "historic harmless")):
+        session = "cab45576-1765-4594-81f8-290b4c12af6" + str(index)
         calls.clear()
-        r = subprocess.run(mod + ["-p", "--allowedTools", allowed], input="guard-" + tool + "-fixture",
+        created = subprocess.run(["claude", "-p", "--session-id", session], input=prompt, text=True,
+                                 capture_output=True, timeout=50)
+        assert created.returncode == 0 and prompt in json.dumps(calls, ensure_ascii=False)
+        assert ("青柠松塔" in json.dumps(calls, ensure_ascii=False)) == (index == 0)
+        assert "南风星湾" not in json.dumps(calls, ensure_ascii=False)
+        calls.clear()
+        resumed = subprocess.run(mod + ["-p", "--resume", session], input="continue session",
+                                 text=True, capture_output=True, timeout=50)
+        if index == 0:
+            assert not calls
+        else:
+            assert resumed.returncode == 0 and "TEST_OK" in resumed.stdout, (resumed.returncode, len(calls), resumed.stderr[-180:])
+            assert prompt in check_requests()
+    print("PASS resume refused raw history and continued clean history", flush=True)
+    (home / "plain.txt").write_text("PLAIN_FIXTURE_ATTACHED")
+    (home / "hidden.txt").write_text("HIDDEN_FIXTURE_ATTACHED 青柠松塔 " + SECRET)
+    # Include a positive control so that a CLI that ignores @mentions can't pass.
+    for path in ("plain.txt", "hidden.txt", ".config/claude-text-guard/words.txt"):
+        calls.clear()
+        r = subprocess.run(mod + ["-p"], input="mention-fixture @" + path,
+                           text=True, capture_output=True, timeout=60)
+        assert r.returncode == 0 and "TEST_OK" in r.stdout, (path, r.returncode, r.stderr[-260:])
+        body = check_requests()
+        assert "mention-fixture" in body
+        assert ("PLAIN_FIXTURE_ATTACHED" in body) == (path == "plain.txt"), path
+        assert "HIDDEN_FIXTURE_ATTACHED" not in body
+    print("PASS real @file mentions, clean control, sensitive file and dictionary withheld", flush=True)
+    for variant in ("clean", "label"):
+        calls.clear()
+        target = home / (variant + ".txt")
+        r = subprocess.run(mod + ["-p", "--allowedTools", "Write"], input="guard-write-" + variant,
+                           text=True, capture_output=True, timeout=60)
+        assert r.returncode == 0 and "TEST_OK" in r.stdout
+        body = check_requests()
+        assert "tool_result" in body
+        if variant == "clean":
+            assert target.read_text().strip() == "safe-content"
+        else:
+            assert not target.exists() and "Privacy placeholders" in body
+    print("PASS clean Write permitted and unresolved label write refused", flush=True)
+    for tool, allowed in [("read", "Read"), ("bash", "Bash(cat fixture.txt)"), ("grep", "Grep")]:
+        calls.clear()
+        # Also exercise the Mod without the classic PostToolUse fallback.
+        client = mod if tool != "grep" else ["claude", "--plugin-dir", "/app/plugins/claude-native"]
+        r = subprocess.run(client + ["-p", "--allowedTools", allowed], input="guard-" + tool + "-fixture",
                            text=True, capture_output=True, timeout=60)
         assert r.returncode == 0 and "TEST_OK" in r.stdout
         body = check_requests()

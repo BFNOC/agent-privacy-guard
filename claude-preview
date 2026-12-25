@@ -1,14 +1,8 @@
 #!/bin/bash
-# Local-only preview; do not run a model client here.
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
-guard="$here/plugins/claude-code/guard.py"
-if [ ! -f "$guard" ]; then
-    printf '%s\n' '找不到 Claude Text Guard，已停止。' >&2
-    exit 2
-fi
 case "$#" in
-    0) "$here/privacy" text | python3 -I "$guard" preview ;;
-    1) "$here/privacy" text -w "$1" | python3 -I "$guard" preview ;;
-    *) printf '%s\n' '用法：./claude-preview [词表路径] < 文本' >&2; exit 2 ;;
+    0) exec "$here/privacy" agent preview ;;
+    1) exec "$here/privacy" agent preview --words="$1" ;;
+    *) echo '用法：./claude-preview [词表路径] < 文本' >&2; exit 2 ;;
 esac

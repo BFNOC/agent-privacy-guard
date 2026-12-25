@@ -150,9 +150,10 @@ func process(mode byte, list, data []byte) (out []byte, failure string) {
 	if strings.TrimSpace(raw) == "" {
 		stop("empty text")
 	}
-	result := redact.RequestPreview(raw, opts)
+	result, check := redact.PreviewChecked(raw, opts)
+	check = strings.ToLower(check)
 	for _, term := range opts.Words {
-		if strings.Contains(result, term) {
+		if strings.Contains(check, strings.ToLower(term)) {
 			stop("dictionary item remains in output")
 		}
 	}

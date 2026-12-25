@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           old=$(jq -r .commit magpie.lock.json)
-          if [[ "$NEW" == "$old" && "$GITHUB_EVENT_NAME" == schedule ]]; then
+          if [[ -n "$NEW" && "$NEW" == "$old" ]]; then
             echo "Magpie unchanged"
             exit 0
           fi
@@ -73,7 +73,9 @@ jobs:
           node test/native.mjs
           echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum magpie.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "version=$(.github/next-version.sh)" >> "$GITHUB_OUTPUT"
+          version=$(.github/next-version.sh)
+          [[ "$version" =~ ^v0[.]2[.][0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "publish=yes" >> "$GITHUB_OUTPUT"
 
       - name: Check and package the weight-free runtime
@@ -122,7 +124,10 @@ jobs:
             git commit -m "chore(magpie): sync upstream to $(jq -r .commit magpie.lock.json)"
           fi
           tag="$VERSION"
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists. Refusing to replace image tags." >&2
+            exit 1
+          fi
           git tag "$tag"
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
           name="agent-privacy-guard-$tag"

@@ -13,6 +13,12 @@ WORDS = Path.home() / ".config/claude-text-guard/words.txt"
 MEDIA = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".pdf"}
 # The school rule is deliberately bounded. Prefer explicit terms for short names.
 RULES = (
+    # claude-code-redact rules.ts (MIT), see THIRD_PARTY_NOTICES. Also mask test values.
+    ("密钥", r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b"),
+    ("密钥", r"\bglpat-[A-Za-z0-9_-]{20,128}(?:\.[A-Za-z0-9_-]{2,128}){0,3}(?![\w-])"),
+    ("密钥", r"\bxox[abprs]-[0-9]{8,14}-[A-Za-z0-9-]{10,250}(?![\w-])"),
+    ("密钥", r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,247}\b"),
+    ("密钥", r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])"),
     ("密钥", r"-----BEGIN (?:[A-Z0-9 ]{0,24})PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,24}PRIVATE KEY-----|\Z)"),
     ("凭据", r"""(?i:(?:(?:api[_-]?key|(?:access[_-]?)?token|password|passwd|secret|密码|令牌)["']?\s*[:=：]\s*|bearer[ \t]+))(?:"(?:\\.|[^"\\\r\n])+"|'(?:\\.|[^'\\\r\n])+'|[^\s,，;；。'"{}【】]+)"""),
     ("密钥", r"(?i:(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_)[a-z0-9_-]{12,})"),
@@ -38,14 +44,14 @@ def terms(path=WORDS):
             raise
         return []
     words = {line.strip() for line in data.splitlines() if line.strip() and not line.lstrip().startswith("#")}
-    if not words:
-        return []
+    if not words or len(words) > 4096:
+        raise ValueError("Empty or oversized dictionary")
     return [("私密词", re.compile("|".join(map(re.escape, sorted(words, key=len, reverse=True))), re.I))]
 
 
 class Masker:
-    def __init__(self, path=WORDS):
-        self.rules = BUILTINS + terms(path) + PERSONAL
+    def __init__(self, path=None):
+        self.rules = BUILTINS + terms(path or WORDS) + PERSONAL
         self.cache = {}
 
     def mask(self, text, *, substitute=None):
@@ -99,6 +105,8 @@ def hook(event):
             return {}
         key = "content"
         result = {**result, "file": dict(result["file"])}
+        if not isinstance(result["file"].get(key), str):
+            raise ValueError("Invalid Read response")
         result["file"][key] = masker.mask(result["file"][key])
     elif name in ("Bash", "Grep"):
         fields = ("stdout", "stderr") if name == "Bash" else ("content",)
@@ -126,6 +134,8 @@ def chat():
                 return 0
         else:
             text = sys.stdin.read()
+        if tty and not text.strip():
+            continue
         if not text.strip() or text.strip() == "/exit":
             return 0
         safe = masker.mask(text)

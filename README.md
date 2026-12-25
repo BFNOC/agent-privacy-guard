@@ -33,7 +33,7 @@ Use a **new** output path. The launcher refuses to overwrite files. To keep sens
 
 Use a private UTF-8 word list with one literal per line. Blank lines and comments starting with `#` are skipped. Local modes default to `~/.config/claude-text-guard/words.txt` if present. Pass `--no-words` to ignore it. Include full names and aliases. The model alone missed a school name in our synthetic example.
 
-In image mode, `--require-all -w FILE` requires OCR to find **each listed term at least once** after normalization. A missing term stops processing. This cannot prove that every occurrence was covered. Limits are 64 KiB of text, or 16 MiB of PNG/JPEG up to 4096 pixels per side and 8 megapixels total. The launcher sets a 2 CPU and 1536 MiB container limit.
+In image mode, `--require-all -w FILE` requires OCR to find **each listed term within a single OCR line** after normalization, ignoring case. A missing term stops processing. This cannot prove that every occurrence was covered. Limits are 64 KiB of text, or 16 MiB of PNG/JPEG up to 4096 pixels per side and 8 megapixels total. The launcher sets a 2 CPU and 1536 MiB container limit.
 
 ## Four ways to run
 
@@ -67,7 +67,7 @@ Shared containers use a private Unix socket with no TCP listener. Each request s
 
 ## Prebuilt image
 
-Each release publishes a Linux amd64 runtime without model weights. Use the matching code checkout. The following commands download the runtime, verify the protocol and lock labels, fetch the six pinned model files locally, and enable the image by its local ID.
+Each release publishes a Linux amd64 runtime without model weights. Use the matching code checkout. The following commands download the runtime, verify the protocol, upstream, models and runtime source labels, fetch the six pinned model files locally, and enable the image by its local ID.
 
 ```sh
 image=ghcr.io/bfnoc/agent-privacy-guard:latest
@@ -112,7 +112,7 @@ Text mode passes a maximum of 64 KiB through local rules and the offline model. 
 
 Native mode skips the outer filter. The raw input can reach local history and other plugins before a hook runs. Extension failures, attachments, tool arguments, project files, metadata and automatic context can escape filtering. Review a sanitized working copy and mask images separately. The [standalone Claude plugin](plugins/claude-code/README.md) also works without Docker using only Python rules.
 
-For this release, local loopback tests used Claude Code 2.1.354, Codex 0.180.0, Pi 1.8.0 and OpenCode 2.6.7. Synthetic signed-in prompts checked text input and displayed replies on agy 1.6.4 and Grok Build 1.0.116. CI uses CLI stand-ins with the real offline filter. Recheck after updating your client.
+Earlier local loopback tests used Claude Code 2.1.354, Codex 0.180.0, Pi 1.8.0 and OpenCode 2.6.7. Synthetic signed-in prompts checked text input and displayed replies on agy 1.6.4 and Grok Build 1.0.116. CI uses CLI stand-ins with the real offline filter. Recheck after updating your client.
 
 ### Claude Code native UI
 
@@ -120,9 +120,13 @@ Create `~/.config/claude-text-guard/words.txt` outside the workspace with mode `
 
 For `I am CitrusTower`, the [Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) submits text like `I am {{TEMP_abcdefghijklmnop}}`. The same spelling reuses its alias in this session. When the assistant echoes that alias, the local reply display can show the name. The in-memory mapping is lost on restart, including when resuming history. Tool arguments, file writes and stored messages get no restoration. Replies containing links or markup may retain aliases.
 
-- Startup checks Claude Code (2.1.354 or later), both plugins and the local filter. Without a dictionary only the rules and model apply. If the dictionary becomes unavailable, normal submissions stop. Restart after changes. Each scan is limited to 64 KiB.
+- Startup checks Claude Code (2.1.354 or later), both plugins and the local filter. Without a dictionary only the rules and model apply. If the dictionary becomes unavailable, normal submissions stop. Restart after changes. Model scans are limited to 64 KiB and rule-only context batches to 512 KiB. A timeout can block the turn.
 - Use plain names in the dictionary. Detected credentials and email addresses receive one-way masks. Attachments on the submit event are refused. Selected tool results are filtered and some initial context gets a rules-only pass. `--preview` uses the separate text mode with different placeholders.
 - `node test/native.mjs` checks event handling. `./test/claude-native` uses the installed standalone Linux Claude binary, synthetic data and a loopback server in a network-disabled container. Cache `python:3.11-slim` first. This exercises two turns, the display, an observer hook, dictionary loss, Read and Bash. It does not test a live account or third-party memory plugins.
+
+- `/clear` discards display aliases. A client attachment disables restoration for the rest of the process. Sensitive command arguments and direct file edits containing placeholders are refused. Shell and external tools can still write literal labels.
+- A local rule check inspects the available message history before each step. Unreadable or oversized history can block a request. Direct CLI additions such as `--append-system-prompt` can bypass the Mod. The launcher accepts no such option. Read the [coverage and test notes](plugins/claude-native/README.md).
+- `stop` stops accepting requests. Wait for admitted work to finish before reusing a busy container name.
 
 ## Build, test and sync
 

@@ -151,6 +151,16 @@ def rollback():
         assert (managed / "current").resolve() == old and not control(new, "status")["running"]
         state = control(old, "status")
         assert (state["idle_seconds"], state["text_workers"], state["queue_limit"]) == (0, 3, 9)
+        (managed / "current").unlink()
+        (managed / "current").symlink_to(new)
+        real = (new / "privacy").read_bytes()
+        try:
+            (new / "privacy").write_text("#!/bin/sh\nexit 1\n")
+            subprocess.run([base.parent / "deploy", "rollback"], env=env, check=True, timeout=60,
+                           stdout=subprocess.DEVNULL)
+            assert (managed / "current").resolve() == old
+        finally:
+            (new / "privacy").write_bytes(real)
         print("PASS managed switch retires the old pool and preserves resident limits", flush=True)
     finally:
         for dest in (old, new):

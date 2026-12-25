@@ -18,7 +18,10 @@ activate() {
     fi
     if [[ "$retiring" == "$root"/releases/* && -f "$retiring/service.go" ]]; then
         # Preserve an explicitly resident pool and its limits across tested upgrades.
-        state="$("$retiring/privacy" status)"
+        if ! state="$("$retiring/privacy" status)"; then
+            echo "Previous filter unavailable. Cannot carry over worker settings." >&2
+            state='{"running":false}'
+        fi
         settings="$(python3 -I -c '
 import json, sys
 s = json.load(sys.stdin)
@@ -63,6 +66,11 @@ update() {
       python3 -I test/check.py
       python3 -I test/service.py
       python3 -I test/agents.py
+      if command -v node >/dev/null; then
+          node test/native.mjs
+      else
+          echo "Node unavailable. Skipped native Mod unit tests." >&2
+      fi
       HOME="$stage/.cache" python3 -I plugins/claude-code/tests/test_guard.py
       # The runtime needs only the image tag, not the model downloads.
       rm -f -- .cache/*.zip
@@ -74,11 +82,11 @@ update() {
     fi
     mv -T "$stage" "$dst"
     trap - EXIT
+    activate "$dst"
     if [[ -n "$old" ]]; then
         ln -s "$old" "$root/previous.$$"
         mv -Tf "$root/previous.$$" "$root/previous"
     fi
-    activate "$dst"
 }
 
 case "${1:-}" in

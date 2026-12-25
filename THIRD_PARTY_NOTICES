@@ -38,3 +38,10 @@ https://creativecommons.org/licenses/by/3.0/
 https://huggingface.co/QuantumNous/astrlink-guard/blob/7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4/README.md#license
 https://huggingface.co/QuantumNous/astrlink-guard/tree/7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4/licenses
 Review the model publishers' notices before redistributing a built image.
+
+claude-code-redact by Karan Bansal (MIT)
+https://github.com/karanb192/claude-code-redact/tree/66e80ae112323f0511a7b49c4524984cc1965a2f/plugins/redact/hooks
+See licenses/claude-code-redact-MIT.txt. The failure handler in
+plugins/claude-native/hooks/register.js adapts scrub.ts (withhold).
+plugins/claude-code/guard.py adapts selected credential patterns from
+rules.ts. Neither the upstream session vault nor tool restoration is enabled.

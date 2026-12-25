@@ -27,7 +27,7 @@ cd agent-privacy-guard
 - `text` 支持 64 KiB 以内的 UTF-8 文本。结果写入标准输出或用 `-o` 另存。
 - `image` 用 PP-OCRv6 定位文字，遮盖敏感行，重新编码不透明 PNG。`cover` 遮盖所有识别到的文字框。图片仅支持 PNG 和 JPEG，最大 16 MiB、单边 4096 像素、总计 800 万像素。容器上限为 2 个 CPU 和 1536 MiB 内存。
 - 本地模式默认读取 `~/.config/claude-text-guard/words.txt`。每行一个字面词，忽略空行和以 `#` 开头的注释。可用 `-w` 指定词表或 `--no-words` 忽略词表。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
-- 图片模式下，`--require-all -w 文件` 要求每个词经归一化后在 OCR 结果中至少出现一次。漏掉任何一项都不生成结果。即使通过，也无法保证同一词的所有出现位置都已遮盖。
+- 图片模式下，`--require-all -w 文件` 要求每个词经归一化后至少在同一行 OCR 结果中完整出现一次，忽略英文大小写。漏掉任何一项都不生成结果。即使通过，也无法保证同一词的所有出现位置都已遮盖。
 
 ## 四种运行模式
 
@@ -40,7 +40,7 @@ cd agent-privacy-guard
 | `resident` | `./privacy text --mode resident -i test/prompt.txt -w test/terms.txt` | 高频使用。保持服务运行，直到手动停止、容器退出或重启主机。 |
 | `remote` | `./privacy text --mode remote --ssh guard-box -i test/prompt.txt -w test/terms.txt` | 多台开发机通过 SSH 共用一个可信主机上的服务。 |
 
-同一用户、安装目录和镜像共用一个本地服务。文本和 OCR 模型分别在首次使用时加载。`start` 或 `--mode resident` 会把现有自动服务转为常驻。后续 `auto` 沿用常驻设置。要恢复空闲退出，先 `stop`，再发普通请求。查询状态不会唤醒服务或推迟退出。
+同一用户、安装目录和镜像共用一个本地服务。文本和 OCR 模型分别在首次使用时加载。`start` 或 `--mode resident` 会把现有自动服务转为常驻。后续 `auto` 沿用常驻设置。要恢复空闲退出，先 `stop`，再发普通请求。查询状态不会唤醒服务或推迟退出。`stop` 停止接单，已开始的工作可以继续收尾。若容器名仍被占用，请在完成后重试。
 
 ```sh
 ./privacy start
@@ -61,7 +61,7 @@ cd agent-privacy-guard
 
 ## 直接使用预构建镜像
 
-每次发版都生成不含模型权重的 Linux amd64 镜像。请在对应版本的源码目录中操作。命令会检查通信协议版本和镜像上的清单摘要，下载并校验 6 个模型相关文件，随后按本机镜像 ID 启用。
+每次发版都生成不含模型权重的 Linux amd64 镜像。请在对应版本的源码目录中操作。命令会检查协议、两份清单和本项目运行时构建输入的摘要。旧镜像缺少构建摘要时请使用匹配的源码或在本机构建。检查通过后下载并校验 6 个模型相关文件，按本机镜像 ID 启用。
 
 ```sh
 image=ghcr.io/bfnoc/agent-privacy-guard:latest
@@ -106,7 +106,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 
 原生模式只靠扩展处理部分事件，原文可能先进入本地历史和其他插件。扩展未加载、工具参数、附件、路径、项目文件和自动上下文都可能漏过。建议使用已脱敏的工作副本，图片另行打码并复核。[独立 Claude 插件](plugins/claude-code/README.md)也可脱离 Docker 单独使用 Python 规则。
 
-本版用断网回环模拟服务测试了 Claude Code 2.1.354、Codex 0.180.0、Pi 1.8.0 和 OpenCode 2.6.7。agy 1.6.4 和 Grok Build 1.0.116 用虚构内容做了登录后的文字输入和回复显示测试。自动测试 `python3 -I test/agents.py` 使用真实过滤器和模拟客户端。客户端升级后建议复测。
+此前用断网回环模拟服务测试了 Claude Code 2.1.354、Codex 0.180.0、Pi 1.8.0 和 OpenCode 2.6.7。agy 1.6.4 和 Grok Build 1.0.116 用虚构内容做了登录后的文字输入和回复显示测试。自动测试 `python3 -I test/agents.py` 使用真实过滤器和模拟客户端。客户端升级后建议复测。
 
 ### Claude Code 原生界面
 
@@ -114,9 +114,13 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 
 输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。同一会话里相同写法复用占位符。助手照抄占位符时，本机普通回复显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
 
-- 启动时检查 Claude Code 版本（2.1.354 起）、两个插件和本机过滤器。无词表时仅按规则和模型检测。词表在使用中失效会阻止后续普通提交，修改词表请重启。单次扫描上限为 64 KiB。
+- 启动时检查 Claude Code 版本（2.1.354 起）、两个插件和本机过滤器。无词表时仅按规则和模型检测。词表在使用中失效会阻止后续普通提交，修改词表请重启。提示和模型扫描上限为 64 KiB。纯规则上下文批次上限为 512 KiB。过滤失败或超时可能阻断本轮。
 - 只把普通专名加入词表。识别出的凭据、邮箱等单向遮盖。提交事件中的附件会被拒绝。部分工具返回的文字也会过滤，部分初始上下文仅用规则。`--preview` 使用外部文字模式，显示的占位符格式会不同。
-- `node test/native.mjs` 测试事件处理。`./test/claude-native` 在断网容器中使用真实 Linux Claude Code、虚构词表和回环服务，需预先准备 `python:3.11-slim` 镜像。它检查两轮请求、屏幕显示、模拟记录钩子、词表失效及 Read、Bash 回传。实际登录和第三方记忆插件需另行核验。
+- `node test/native.mjs` 测试事件处理。`./test/claude-native` 在断网容器中使用真实 Linux Claude Code、虚构词表和回环服务，需预先准备 `python:3.11-slim` 镜像。它检查多轮显示、记录钩子、清空和恢复、文件提及、词表失效、写入保护及 Read、Bash、Grep 回传。实际登录和第三方记忆插件需另行核验。
+
+- `/clear` 清空还原映射。发现其他客户端接入后，本次进程关闭显示还原。命令参数命中敏感内容时拒绝执行，避免误操作。直接编辑工具遇到未还原的标签会被拦截。Shell、外部 MCP 和自定义工具可能照常写入标签。
+- 每次模型请求前，用本机规则复查 Claude Code 提供的消息视图。发现未处理的旧文字、媒体或视图无法检查时停止。过长会话可能需要 `/clear`。它看不到最终请求的所有字段。直接加载插件并传 `--append-system-prompt` 可以把原文带进请求，项目启动器不接受此参数。不要依赖它清理历史文件、系统配置或其他插件。
+- 详见[插件使用边界和回归用例](plugins/claude-native/README.md)。
 
 ## 同步 Magpie
 
@@ -134,7 +138,7 @@ git diff --cached --submodule=short
 
 ## 发版与部署
 
-[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 main 也会测试并发版，PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。
+[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 main 也会测试并发版，PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。手动选择检查上游且所用文件无变化时也跳过发版。本机有 Node 时升级和试升级会额外运行原生插件单测，缺少 Node 时打印跳过提示。
 
 可选部署需要 Bash、curl、flock、Git、本机 Docker、Python 及 Pillow。定时部署还需 systemd 用户服务。新版本先构建和测试，通过后再切换目录链接。
 

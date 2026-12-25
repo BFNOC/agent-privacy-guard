@@ -3,15 +3,17 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 const source = readFileSync(new URL("../plugins/claude-native/hooks/register.js", import.meta.url))
 const { register } = await import("data:text/javascript;base64," + source.toString("base64"))
-const handlers = new Map()
+const handlers = []
 register((event, ...args) => {
-  const handler = { run: args.at(-1) }
-  handlers.set(event, handler)
+  const handler = { event, run: args.at(-1), match: args.length === 2 ? args[0] : {} }
+  handlers.push(handler)
   return { catch(fn) { handler.fail = fn } }
 })
 
 let output
 const api = {
+  session: { surfaces: async () => ["terminal"] },
+  ui: { log: message => assert.ok(!message.includes(label)) },
   plugin: { root: "/mod" },
   command: { register: spec => assert.equal(spec.name, "privacy") },
   process: { run: async (args, opts) => {
@@ -21,7 +23,9 @@ const api = {
   } },
 }
 async function fire(event, e) {
-  const handler = handlers.get(event)
+  const handler = handlers.find(h => h.event === event && Object.entries(h.match)
+    .every(([k, v]) => [v].flat().includes(e[k])))
+  if (!handler) return e
   const next = value => { next.called = true; return value }
   try {
     return await handler.run(api, e, next)
@@ -36,7 +40,8 @@ const row = (text, spans = [], dictionary = "abc") => () => ({
 const label = "青柠松塔"
 const a = "{{TEMP_aaaaaaaaaaaaaaaa}}"
 const b = "{{TEMP_bbbbbbbbbbbbbbbb}}"
-const display = async text => (await fire("ui.render", { props: { text } })).props.text
+const display = async (text, surface="terminal") =>
+  (await fire("ui.render", { component: "AssistantMessage", surface, props: { text } })).props.text
 const prompt = { text: "🚲" + label }
 await fire("session.start", {})
 output = row("🚲" + a, [[a, 1, 4]])
@@ -47,13 +52,68 @@ assert.equal(await display(a + b), label + b)
 for (const value of ["[link](./" + a + ")", "https://example.test/" + a, "<a>" + a + "</a>"])
   assert.equal(await display(value), value)
 assert.ok((await fire("prompt.submit", { ...prompt, attachments: [{}] })).drop)
-assert.ok((await fire("prompt.submit", { ...prompt, command: "help" })).drop)
+assert.ok((await fire("prompt.submit", { ...prompt, command: { name: "help", args: label } })).drop)
+assert.ok((await fire("prompt.submit", { ...prompt, isMeta: true })).drop)
+assert.equal(await display(a, "mobile"), a)
+assert.equal((await fire("ui.render", {component:"UserMessage", surface:"terminal",props:{text:a}})).props.text, a)
+output = row(b, [[b, b.length, 4]])
 assert.ok((await fire("prompt.submit", { text: b + label })).drop)
+output = row("masked")
+assert.match((await fire("command.run", {command:"fork", args:label})).text, /refused/)
+assert.equal((await fire("command.run", {command:"clear", args:""})).command, "clear")
+assert.equal((await fire("prompt.attachment", {type:"file", text:label})).text, "masked")
+output = () => ({exitCode:0,stdout:'{"allowed":false}'})
+assert.ok((await fire("prompt.mention", {path:"/tmp/sample.pdf"})).deny)
+output = () => ({exitCode:0,stdout:JSON.stringify({dictionary:"abc", rows:[["safe",[]],["filtered",[]]]})})
+const input = { blocks:[{name:"claudeMd",text:label}], instructionFiles:[{kind:"project",path:"/fixture/CLAUDE.md",content:label}] }
+const sanitized = await fire("prompt.context", input)
+assert.equal(sanitized.blocks[0].text,"safe")
+assert.equal(sanitized.instructionFiles[0].content,"filtered")
+assert.deepEqual((await fire("prompt.submit",{text:label,context:[label]})).context, ["filtered"])
 output = row("check")
-assert.match((await fire("command.run", {})).text, /APG ready/)
+assert.match((await fire("command.run", {command:"privacy"})).text, /APG ready/)
+const sections = [{ scope:"session", id:"memory", text:label }]
+assert.equal((await fire("prompt.compose", {sections})).sections[0].text, "check")
+for (const tool of ["Edit", "Write", "MultiEdit", "NotebookEdit"]) {
+  for (const content of [a, b, "【邮箱1】", "【…】", "{{EMAIL_abcdefgh}}"]) {
+    assert.ok((await fire("tool.call", {tool, content})).deny)
+  }
+  assert.equal((await fire("tool.call", {tool, content:"ordinary"})).content, "ordinary")
+}
+assert.equal((await fire("tool.call", {tool:"Bash", command:a})).command, a)
+
+async function step(messages, answer, agentId) {
+  let sent = 0
+  const e = {turnId:"local", index:0, agentId}
+  api.session.messages = async opts => {
+    assert.equal(opts.agentId, agentId)
+    return messages
+  }
+  const next = async function* () { sent++; return {answer:"passed"} }
+  output = answer
+  const h = handlers.find(h => h.event === "turn.step")
+  let value
+  try { value = (await h.run(api, e, next).next()).value }
+  catch { value = (await h.fail(api, e, next).next()).value }
+  assert.equal(value.answer, sent ? "passed" : "")
+  return sent
+}
+const approved = e => ({exitCode:0, stdout:JSON.stringify({allowed:e.audit[0]==="clean"})})
+const history = text => [{role:"user",content:[{type:"tool_result", content:[{type:"text",text}]}]}]
+assert.equal(await step(history("clean"), approved, "subagent"), 1)
+assert.equal(await step(history(label), approved), 0)
+assert.equal(await step([{role:"user",content:[{type:"image"}]}], approved), 0)
+assert.equal(await step(history("clean"), () => { throw Error("timeout") }), 0)
+assert.equal(await step({deny:"unreadable"}, approved), 0)
+output = row("check")
 const event = { door: "tool-result", message: { content: [
   { type: "tool_result", tool_use_id: "id", content: [{ type: "text", text: label }, { type: "image" }] },
 ] } }
+for (const door of ["command", "note", "queue", "tool-result", "notice", "response", "prompt"]) {
+  const [tool] = (await fire("session.append", {...event, door})).message.content
+  assert.equal(tool.content[0].text, "check")
+  assert.match(tool.content[1].text, /withheld/)
+}
 for (const failure of [
   () => { throw Error("timeout") }, () => ({ exitCode: 1 }), () => ({ ...row(label)(), isStdoutTruncated: true }),
   () => ({ exitCode: 0, stdout: "bad data" }), row(label, [], "changed"),
@@ -62,14 +122,20 @@ for (const failure of [
   assert.ok((await fire("prompt.submit", prompt)).drop)
   const [tool] = (await fire("session.append", event)).message.content
   assert.equal(tool.tool_use_id, "id")
-  assert.equal(tool.content.length, 1)
-  assert.match(tool.content[0].text, /withheld/)
+  assert.match(tool.content, /withheld/)
+  assert.ok(!tool.content.includes(label))
 }
-const ctx = await fire("prompt.context", { blocks: [{ name: "claudeMd", text: label }] })
+const ctx = await fire("prompt.context", input)
+assert.deepEqual(ctx.instructionFiles, [])
 assert.match(ctx.blocks[0].text, /withheld/)
 output = row("check")
-assert.match((await fire("command.run", {})).text, /unavailable/)
+assert.match((await fire("command.run", {command:"privacy"})).text, /unavailable/)
 assert.ok((await fire("prompt.submit", prompt)).drop)
-await fire("session.start", {})
+await fire("session.end", {reason:"clear"})
 assert.equal(await display(a), a)
+output = row("🚲" + b, [[b, 1, 4]])
+assert.equal((await fire("prompt.submit",prompt)).text, "🚲"+b)
+assert.equal(await display(b), label)
+await fire("session.attach", { surface:"terminal", clientId:"remote" })
+assert.equal(await display(b), b)
 console.log("PASS native Mod registration, aliases, display, reset, scan failure and attachment handling")

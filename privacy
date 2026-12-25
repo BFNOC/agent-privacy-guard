@@ -80,6 +80,9 @@ def unpack(reply):
     if state == b"N":
         # Never echo arbitrary text returned by a worker or an SSH login script.
         safe = (b"no text recognized", b"required term not recognized", b"invalid dictionary",
+                b"required term not recognized in a single OCR line", b"expected UTF-8 text",
+                b"empty text", b"too much recognized text", b"invalid OCR geometry",
+                b"AstrLink unavailable", b"PP-OCR unavailable", b"OCR weights unavailable",
                 b"model checksum mismatch", b"dictionary item remains in output",
                 b"no target recognized; review locally or try cover")
         fail(data.decode() if data in safe else "Filter rejected the input. No result saved.")
@@ -152,7 +155,9 @@ class Service:
                 started = docker(cmd)
                 if started.returncode == 0:
                     break
-                if b"already in use" not in started.stderr or attempt == 3:
+                if b"already in use" in started.stderr and attempt == 3:
+                    fail("Filter name still in use. Let active requests finish, then retry.")
+                if b"already in use" not in started.stderr:
                     fail("Cannot start the isolated filter. Check Docker and the installed image.")
                 time.sleep(0.25)
                 conn = self.connect()

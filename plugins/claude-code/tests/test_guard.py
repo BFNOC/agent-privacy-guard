@@ -15,6 +15,9 @@ class GuardTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.file = Path(self.directory.name) / "words.txt"
+        words = patch.object(guard, "WORDS", self.file)
+        words.start()
+        self.addCleanup(words.stop)
         self.masker = guard.Masker(self.file)
 
     def test_school(self):
@@ -28,12 +31,19 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.masker.mask(s), s)
 
     def test_patterns(self):
-        for value in ("qa+2@example.test", "+86 138-0000-0000", "99000020000101000X",
+        for value in ("AKIA" + "A"*16, "glpat-" + "Z"*24, "rk_live_" + "0"*20,
+                      "xoxb-" + "0"*10 + "-" + "1"*16, "SG." + "Z"*22 + "." + "z"*43,
+                      "qa+2@example.test", "+86 138-0000-0000", "99000020000101000X",
                       "sk-" + "ant-" + "a" * 16, 'password="abc 123"', "token=abcd",
                       "Bearer qa-token", "-----BEGIN " + "PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"):
             result = self.masker.mask(value)
             self.assertNotIn(value, result)
             self.assertEqual(self.masker.mask(result), result)
+
+    def test_nonempty_dictionary(self):
+        self.file.write_text("# no usable terms\n")
+        with self.assertRaises(ValueError):
+            guard.Masker()
 
     def test_dictionary(self):
         self.file.write_text("# synthetic\n晨风\n晨风北校区\nFoo.bar\n")

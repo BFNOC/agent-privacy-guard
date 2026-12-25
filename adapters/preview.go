@@ -10,6 +10,12 @@ import (
 // RequestPreview uses the same detection path as Preview, but keeps no
 // process-wide pseudonym for an input. Repeats within one text still agree.
 func RequestPreview(s string, o Options) string {
+	out, _ := PreviewChecked(s, o)
+	return out
+}
+
+// Keep generated labels separate from text supplied by the caller.
+func PreviewChecked(s string, o Options) (string, string) {
 	type item struct{ kind, value string }
 	seen := make(map[item]string)
 	put := func(kind, value string) string {
@@ -24,5 +30,17 @@ func RequestPreview(s string, o Options) string {
 		return tag
 	}
 	out, _ := mask(s, withModel(o, []string{s}), put, false)
-	return out
+	check := out
+	if len(o.Words) > 0 {
+		var pairs []string
+		for _, tag := range seen {
+			if !strings.Contains(s, tag) {
+				pairs = append(pairs, tag, "\x00")
+			}
+		}
+		if len(pairs) > 0 {
+			check = strings.NewReplacer(pairs...).Replace(out)
+		}
+	}
+	return out, check
 }

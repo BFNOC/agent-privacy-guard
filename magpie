@@ -25,7 +25,7 @@ EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
 INPUTS = ("go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
           "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES")
-LICENSES = ("Apache-2.0.txt", "Go-LICENSE", "MPL-2.0.txt", "Magpie-MIT.txt",
+LICENSES = ("Apache-2.0.txt", "Go-LICENSE", "claude-code-redact-MIT.txt", "MPL-2.0.txt", "Magpie-MIT.txt",
             "MiniLM-MIT.txt", "Unicode-3.0.txt", "jieba-MIT.txt", "stringish-LICENSE",
             "uax29-LICENSE", "x-net-LICENSE", "x-net-PATENTS", "x-sys-LICENSE", "x-sys-PATENTS")
 
@@ -170,9 +170,14 @@ def docker_env():
     return env
 
 
+def fingerprint():
+    return sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
+                              for f in (*INPUTS, "magpie", "adapters/preview.go", *("licenses/" + n for n in LICENSES))))
+
+
 def locks(directory):
     return {name.upper() + "_LOCK": sha((directory / (name + ".lock.json")).read_bytes())
-            for name in ("magpie", "models")}
+            for name in ("magpie", "models")} | {"SOURCE_LOCK": fingerprint()}
 
 
 def model_files(models):
@@ -205,9 +210,7 @@ def use_image(image, current, models):
 
 
 def build(lock, files, models, runtime=False):
-    fingerprint = sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
-                              for f in (*INPUTS, "magpie", "adapters/preview.go", *("licenses/" + n for n in LICENSES))))
-    tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint[:12]
+    tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint()[:12]
     with TemporaryDirectory() as temp:
         stage = Path(temp)
         for name in INPUTS:
@@ -274,6 +277,9 @@ def main():
         if rev == current or rev[:12] == current[:12]:
             raise ValueError("choose a different revision with a distinct image tag")
         lock, files = candidate(old, rev, models)
+        if args.command == "update" and lock["files"] == old["files"]:
+            print("No changes in selected packages.")
+            return
     build(lock, files, models, args.command == "runtime")
     if args.command in ("trial", "update"):
         # Run the exact launcher against a temporary lock; keep the active pin intact.
@@ -288,6 +294,10 @@ def main():
                                cwd=ROOT, check=True)
             subprocess.run([sys.executable, "-I", str(ROOT / "plugins/claude-code/tests/test_guard.py")],
                            cwd=ROOT, env={**os.environ, "HOME": temp}, check=True)
+        if shutil.which("node"):
+            subprocess.run(["node", "test/native.mjs"], cwd=ROOT, check=True)
+        else:
+            print("Node unavailable. Skipped native Mod unit tests.", file=sys.stderr)
         if args.command == "update":
             set_pin(lock)
             print("Staged lock and submodule. Review git diff --cached before committing.")

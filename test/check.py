@@ -55,6 +55,13 @@ print("PASS custom terms, ordinary sentence unchanged. Observed: .test email is 
 with tempfile.TemporaryDirectory() as td:
     tmp=Path(td)
     dest=tmp/"out.png"
+    marker=tmp/"collision.txt"
+    marker.write_text("TERM\n")
+    assert run("text","-w",marker,src=b"TERM")[0].startswith(b"{{TERM_")
+    marker.write_text("DUMMY-QA92\n")
+    run("image","--require-all","-w",marker,"-o",dest,src=png)
+    dest.unlink()
+    print("PASS label collision and case-insensitive OCR dictionary",flush=True)
     for mode in ("image","cover"):
         words = ["-w", base/"terms.txt", "--require-all"] if mode=="image" else []
         out,t=run(mode, *words, "-o",dest,src=png)
