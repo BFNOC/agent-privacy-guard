@@ -62,6 +62,7 @@ update() {
       python3 -I test/test_sync.py
       python3 -I test/check.py
       python3 -I test/service.py
+      python3 -I test/agents.py
       HOME="$stage/.cache" python3 -I plugins/claude-code/tests/test_guard.py
       # The runtime needs only the image tag, not the model downloads.
       rm -f -- .cache/*.zip

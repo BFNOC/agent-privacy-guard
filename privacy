@@ -246,7 +246,12 @@ def read_input(path, limit):
 
 
 def main():
-    p = argparse.ArgumentParser(description="本地文字与截图脱敏。仅 remote 模式通过 SSH 传输原文和词表。")
+    if sys.argv[1:2] == ["agent"]:
+        launcher = ROOT / "adapters/agents.py"
+        if not launcher.is_file():
+            fail("Install the full source tree to use agent integrations.")
+        os.execv(sys.executable, [sys.executable, "-IB", str(launcher), *sys.argv[2:]])
+    p = argparse.ArgumentParser(epilog="Client integrations: privacy agent --help", description="本地文字与截图脱敏。仅 remote 模式通过 SSH 传输原文和词表。")
     p.add_argument("action", choices=[*OPS, "start", "status", "stop", "bridge"],
                    help="text 文本，image 敏感文字，cover 所有识别文字。start/status/stop 管理本机服务，bridge 供 SSH 调用")
     p.add_argument("--mode", choices=["once", "resident", "auto", "remote"], default="auto",

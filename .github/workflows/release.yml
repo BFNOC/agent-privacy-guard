@@ -66,6 +66,7 @@ jobs:
             ./magpie build
             python3 -I test/check.py
             python3 -I test/service.py
+            python3 -I test/agents.py
             python3 -I plugins/claude-code/tests/test_guard.py
           fi
           echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"

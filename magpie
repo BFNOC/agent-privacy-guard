@@ -283,7 +283,7 @@ def main():
             (tmp / ".cache").mkdir()
             shutil.copy2(CACHE / ("image-" + rev), tmp / ".cache")
             (tmp / "magpie.lock.json").write_text(json.dumps(lock))
-            for suite in ("check.py", "service.py"):
+            for suite in ("check.py", "service.py", "agents.py"):
                 subprocess.run([sys.executable, "-I", str(ROOT / "test" / suite), str(tmp / "privacy")],
                                cwd=ROOT, check=True)
             subprocess.run([sys.executable, "-I", str(ROOT / "plugins/claude-code/tests/test_guard.py")],

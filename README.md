@@ -87,7 +87,31 @@ The launcher mounts the six model files read-only. Keep `.cache/models` while us
 
 ## Agent integration
 
-Use reviewed copies with any client. The separate [Claude Code plugin](plugins/claude-code/README.md) can block matching prompts and filter selected text tool results. Its Python rules work without Docker. The plugin does not automatically OCR attachments. `plugins/claude-code/guard.py chat` starts Claude Code and can send filtered text to your configured provider. The CLI's offline guarantee applies to filtering only.
+After setup, try a local preview first. It needs the filter and the full source tree. The other examples launch your installed CLI with its existing login and provider configuration. Only the filtering step runs offline.
+
+```sh
+./privacy agent claude --preview < test/prompt.txt
+./privacy agent claude
+./privacy agent claude --mask-output
+./privacy agent pi --native
+```
+
+Claude Code is the primary integration. In a terminal, send one line per turn and type `/exit` to finish. Piped input is one message. The other adapters accept one message on stdin, ending with Ctrl+D in a terminal. Substitute the name from the table. Use the command from your intended work directory, with an absolute path to `privacy` if necessary. Keep sensitive input out of shell arguments.
+
+| Client | Default text mode | `--native` and selected tool results |
+|---|---|---|
+| `claude` | Prefilter before Claude Code starts. Resume the same session in interactive text mode | [Plugin](plugins/claude-code/README.md) blocks rule matches in the native UI. Both modes handle some Read, Bash and Grep results |
+| `codex` | One ephemeral exec in a trusted project | No native support in this launcher |
+| `pi` | Print mode with a temporary extension | Extension rewrites prompts and selected text tool results |
+| `opencode` | Standalone run with a temporary plugin, session archived locally | Plugin rewrites prompts and selected text tool results. Requires a compatible 2.x client and unset `OPENCODE_CONFIG_CONTENT` |
+| `agy` | One streamed JSON request, final successful response only | No native support in this launcher |
+| `grok` | One in-memory prompt file on Linux | No native support in this launcher |
+
+Text mode passes a maximum of 64 KiB through local rules and the offline model. Configure the private dictionary for names and places. Filter errors stop submission. `--mask-output` also filters the buffered final text before printing, with the same limit. It cannot undo earlier provider calls, client logs or tool actions. The client can contact its configured provider, use its own tools and keep local history. No reverse proxy, endpoint override or global hook installation is required.
+
+Native mode skips the outer filter. The raw input can reach local history and other plugins before a hook runs. Extension failures, attachments, tool arguments, project files, metadata and automatic context can escape filtering. Review a sanitized working copy and mask images separately. The [standalone Claude plugin](plugins/claude-code/README.md) also works without Docker using only Python rules.
+
+For this release, local loopback tests used Claude Code 2.1.354, Codex 0.180.0, Pi 1.8.0 and OpenCode 2.6.7. Synthetic signed-in prompts checked text input and displayed replies on agy 1.6.4 and Grok Build 1.0.116. CI uses CLI stand-ins with the real offline filter. Recheck after updating your client.
 
 ## Build, test and sync
 
@@ -98,6 +122,7 @@ The [Magpie submodule](third_party/magpie) and [lock file](magpie.lock.json) ide
 python3 -I test/test_sync.py
 python3 -I test/check.py
 python3 -I test/service.py
+python3 -I test/agents.py
 python3 -I plugins/claude-code/tests/test_guard.py
 
 ./magpie check

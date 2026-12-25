@@ -1,0 +1,176 @@
+#!/usr/bin/env -S python3 -IB
+"""Filter prompts locally, then invoke a chosen CLI. No credentials or endpoint configuration."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+
+HERE = Path(__file__).resolve()
+ADAPTERS = HERE.parent
+ROOT = ADAPTERS.parent
+PLUGIN = ROOT / "plugins/claude-code"
+LIMIT = 64 << 10
+CLIENTS = ("claude", "codex", "pi", "opencode", "grok", "agy")
+
+
+class Filter:
+    def __init__(self):
+        sys.path.insert(0, str(PLUGIN))
+        import guard
+        self.words = guard.WORDS
+        if self.words.is_symlink() or (self.words.exists() and
+                (not self.words.is_file() or self.words.stat().st_size > 262144)):
+            raise SystemExit("Invalid private dictionary.")
+        self.masker = guard.Masker()
+        self.dictionary = ["-w", self.words] if self.words.exists() else ["--no-words"]
+        if not self.words.exists():
+            print("No private dictionary. Names and places may be missed.", file=sys.stderr)
+
+    def text(self, text):
+        if not text.strip() or chr(0) in text or len(text.encode()) > LIMIT:
+            raise SystemExit("Expected non-empty UTF-8 text of at most 64 KiB.")
+        proc = subprocess.run([ROOT / "privacy", "text", "--mode", "auto", *self.dictionary],
+                              input=self.masker.mask(text).encode(), capture_output=True, timeout=320)
+        if proc.returncode or not proc.stdout.strip():
+            raise SystemExit("Local filtering failed. Text withheld.")
+        return self.masker.mask(proc.stdout.decode("utf-8"))
+
+
+def setup(agent, plugin, preview):
+    env = os.environ.copy()
+    cmd = [agent]
+    if agent == "claude":
+        for path in ("guard.py", "hooks/hooks.json", ".claude-plugin/plugin.json"):
+            if not (plugin / path).is_file():
+                raise SystemExit("Claude Code plugin missing.")
+        if env.get("CLAUDE_CODE_SIMPLE"):
+            raise SystemExit("Simple mode can disable plugins.")
+        cmd += ["--plugin-dir", str(plugin)]
+    elif agent in ("pi", "opencode"):
+        env["APG_PREVIEW"] = str(preview)
+        extension = ADAPTERS / ("pi.ts" if agent == "pi" else "opencode/index.ts")
+        if not extension.is_file() or not os.access(preview, os.X_OK):
+            raise SystemExit("Missing local extension or preview helper.")
+        if agent == "pi":
+            cmd += ["-e", str(extension)]
+        else:
+            if "OPENCODE_CONFIG_CONTENT" in env:
+                raise SystemExit("Existing OPENCODE_CONFIG_CONTENT would conflict with the local plugin.")
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"plugins": [str(extension.parent)]})
+    return cmd, env
+
+
+def native(agent, plugin=PLUGIN, preview=HERE):
+    if agent not in ("claude", "pi", "opencode"):
+        raise SystemExit("Native integration unavailable. Use the default text mode.")
+    cmd, env = setup(agent, plugin, preview)
+    if agent == "opencode":
+        cmd.append("--standalone")
+    print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
+    os.execvpe(cmd[0], cmd, env)
+
+
+def dispatch(agent, text, plugin=PLUGIN, preview=HERE, session=None, resume=False):
+    cmd, env = setup(agent, plugin, preview)
+    data = text.encode()
+    if agent == "claude":
+        cmd += ["-p"]
+        if session:
+            cmd += ["--resume" if resume else "--session-id", session]
+    elif agent == "codex":
+        cmd += ["exec", "--ephemeral", "-"]
+    elif agent == "pi":
+        cmd += ["--no-session", "-p"]
+    elif agent == "opencode":
+        cmd += ["run", "--standalone", "--archived"]
+    elif agent == "grok":
+        # Pass an anonymous in-memory file instead of exposing prompts in argv.
+        with os.fdopen(os.memfd_create("prompt"), "w+b") as f:
+            f.write(data)
+            f.seek(0)
+            fd = f.fileno()
+            return subprocess.run([*cmd, "--prompt-file", f"/proc/self/fd/{fd}"],
+                                  stdin=subprocess.DEVNULL, pass_fds=(fd,), capture_output=True, env=env)
+    elif agent == "agy":
+        cmd += ["--input-format", "stream-json", "--output-format", "stream-json"]
+        data = (json.dumps({"event": "user", "message": {"content": text}}) + "\n").encode()
+    else:
+        raise SystemExit("Unknown agent.")
+    return subprocess.run(cmd, input=data, capture_output=True, env=env)
+
+
+def reply(agent, result):
+    if result.returncode:
+        raise SystemExit(f"{agent} failed ({result.returncode}). Check client configuration and login.")
+    text = result.stdout.decode("utf-8")
+    if agent == "agy":
+        events = (json.loads(line) for line in text.splitlines() if line.strip())
+        parts = [e["result"]["response"] for e in events if e.get("event") == "result"
+                 and e.get("result", {}).get("status") == "SUCCESS"]
+        if len(parts) != 1:
+            raise SystemExit("Missing successful agy response.")
+        text = parts[0]
+    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07)", "", text).strip()
+    if not text:
+        raise SystemExit("Empty client response.")
+    return text
+
+
+def main():
+    p = argparse.ArgumentParser(prog="privacy agent", description=__doc__, allow_abbrev=False)
+    p.add_argument("client", choices=(*CLIENTS, "preview"))
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--preview", action="store_true", help="local text preview only, no client needed")
+    group.add_argument("--native", action="store_true", help="selected hooks only, Claude Code, Pi or OpenCode")
+    group.add_argument("--mask-output", action="store_true", help="filter final stdout locally before display")
+    args = p.parse_args()
+    client = args.client
+    if client == "preview" and (args.native or args.mask_output):
+        p.error("preview only reads stdin")
+    preview = args.preview or client == "preview"
+    if not preview and not shutil.which(client):
+        raise SystemExit(f"Install {client} first or use --preview.")
+    if args.native:
+        return native(client)
+    guard = Filter()
+    chat = sys.stdin.isatty() and client == "claude" and not preview
+    session = str(uuid.uuid4()) if chat else None
+    resume = False
+    if chat:
+        print("Claude Code. One line per turn. /exit to finish.", file=sys.stderr)
+    elif sys.stdin.isatty():
+        print("Paste one message and press Ctrl+D.", file=sys.stderr)
+    while True:
+        if chat:
+            print("> ", end="", flush=True, file=sys.stderr)
+            raw = sys.stdin.readline()
+            if not raw or raw.strip() == "/exit":
+                return
+            if not raw.strip():
+                continue
+        else:
+            raw = sys.stdin.buffer.read(LIMIT + 1).decode("utf-8")
+        safe = guard.text(raw)
+        if preview:
+            sys.stdout.write(safe)
+            return
+        answer = reply(client, dispatch(client, safe, session=session, resume=resume))
+        print(guard.text(answer) if args.mask_output else answer, flush=True)
+        if not chat:
+            return
+        resume = True
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, ValueError, ImportError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        sys.exit("Unable to prepare text or run the client. Check local dependencies and settings.")
