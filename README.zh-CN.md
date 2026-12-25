@@ -1,6 +1,6 @@
 # Agent Privacy Guard
 
-[English](README.md) · [下载源码](https://github.com/BFNOC/agent-privacy-guard/releases) · [第三方声明](THIRD_PARTY_NOTICES)
+[English](README.md) · [下载源码](https://github.com/BFNOC/agent-privacy-guard/releases) · [更新工作流](.github/workflows/release.yml) · [第三方声明](THIRD_PARTY_NOTICES)
 
 在本机替换敏感文字，或将截图另存为打码后的 PNG，再把检查过的副本交给 Agent。适合无桌面的 Linux 开发机。默认按需启动断网容器，重复请求复用模型，空闲 15 分钟退出。也可单次运行、保持常驻或显式通过 SSH 共用一台可信服务器。无需 GPU、模型 API Key 或代理。
 
@@ -12,7 +12,7 @@
 
 ## 快速体验
 
-需要 Linux x86-64、Python 3.10+、Git，以及能通过 `/var/run/docker.sock` 访问的本机 Docker Engine。首次构建联网下载固定版本的 Magpie 源码、约 67 MiB 模型相关文件、Go 构建镜像和依赖。权重不进入 Git 仓库和 Release。
+需要 Linux x86-64、Python 3.10+、Git，以及能通过 `/var/run/docker.sock` 访问的本机 Docker Engine。首次构建联网下载固定版本的 Magpie 源码、约 67 MiB 模型相关文件、Go 构建镜像和依赖。也可直接解压 Release 源码包构建，无需 Git 历史。权重不进入 Git 仓库和 Release。
 
 ```sh
 git clone https://github.com/BFNOC/agent-privacy-guard.git
@@ -26,8 +26,16 @@ cd agent-privacy-guard
 
 - `text` 支持 64 KiB 以内的 UTF-8 文本。结果写入标准输出或用 `-o` 另存。
 - `image` 用 PP-OCRv6 定位文字，遮盖敏感行，重新编码不透明 PNG。`cover` 遮盖所有识别到的文字框。图片仅支持 PNG 和 JPEG，最大 16 MiB、单边 4096 像素、总计 800 万像素。容器上限为 2 个 CPU 和 1536 MiB 内存。
-- 本地模式默认读取 `~/.config/claude-text-guard/words.txt`。每行一个字面词，忽略空行和以 `#` 开头的注释。可用 `-w` 指定词表或 `--no-words` 忽略词表。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
-- 图片模式下，`--require-all -w 文件` 要求每个词经归一化后至少在同一行 OCR 结果中完整出现一次，忽略英文大小写。漏掉任何一项都不生成结果。即使通过，也无法保证同一词的所有出现位置都已遮盖。
+
+### 私有词表
+
+`text` 和 `image` 在本地模式下默认读取 `~/.config/claude-text-guard/words.txt`。可用 `-w 文件` 指定其他词表，或用 `--no-words` 跳过。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
+
+词表使用 UTF-8 编码，文件最大 256 KiB，**有效行数为 1–4096**，重复行计入上限。每行一个字面词，忽略空行和去除首尾空白后以 `#` 开头的行。空文件或只有注释的文件会导致过滤失败。无需词表时可不创建该文件。独立 Python 插件[按去重后的词条计数](plugins/claude-code/README.md#填写个人词表)。
+
+### 图片检查
+
+图片模式下，`--require-all -w 文件` 要求每个词经归一化后至少在同一行 OCR 结果中完整出现一次，忽略英文大小写。漏掉任何一项都不生成结果。即使通过，也无法保证同一词的所有出现位置都已遮盖。
 
 ## 四种运行模式
 
@@ -81,7 +89,14 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 
 ## 客户端
 
-安装完整源码和过滤器后，先用 `--preview` 在本机检查。其余示例会启动已安装的客户端，沿用它自己的登录、工具权限和服务地址。请在要处理的工作目录里运行，需要时把 `./privacy` 换成绝对路径。过滤器本地离线运行，客户端仍会请求其配置的服务。
+安装完整源码和过滤器后，先从项目根目录运行本地预览。下面两条命令使用同一份示例词表，无需安装客户端或登录。
+
+```sh
+./privacy agent preview --words test/terms.txt < test/prompt.txt
+./claude-preview test/terms.txt < test/prompt.txt
+```
+
+在 `privacy agent` 下，只有 `preview` 子命令接受 `--words`。指定客户端名后加 `--preview` 会使用默认词表。以下其余示例会启动已安装的客户端，沿用它自己的登录、工具权限和服务地址。请在要处理的工作目录里运行，需要时把 `./privacy` 换成绝对路径。过滤器本地离线运行，客户端仍会请求其配置的服务。
 
 ```sh
 ./privacy agent claude --preview < test/prompt.txt
@@ -102,7 +117,11 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 | `agy` | 流式 JSON 输入，提取成功的最终回复 | 本入口没有原生模式 |
 | `grok` | Linux 匿名内存文件传入一条消息 | 本入口没有原生模式 |
 
-文字模式对不超过 64 KiB 的输入先用本地规则，再用断网容器过滤。请为专名配置私有词表。过滤失败时不提交。`--mask-output` 还会在显示前过滤最终文字回复，需等回复完整返回，同样限制 64 KiB。它无法撤回之前的模型请求、日志或工具操作。无需反代、修改服务地址或安装全局钩子。
+文字模式接受最多 64 KiB 的输入，在断网模型处理前后各执行一次 [Python 规则](plugins/claude-code/README.md#凭据检测)。这些规则可识别部分 AWS 访问密钥 ID、GitLab 个人访问令牌、Slack 令牌、Stripe 正式环境密钥和 SendGrid API 密钥。格式变化可能导致漏检，虚构值也可能命中。请勿将凭据写入提示或词表。
+
+[私有词表](#私有词表)请使用普通文件。客户端文字模式和 Claude 原生模式均拒绝符号链接。文字模式过滤失败时不提交。
+
+`--mask-output` 还会在显示前过滤最终文字回复，需等回复完整返回，同样限制 64 KiB。它无法撤回之前的模型请求、日志或工具操作。无需反代、修改服务地址或安装全局钩子。
 
 原生模式只靠扩展处理部分事件，原文可能先进入本地历史和其他插件。扩展未加载、工具参数、附件、路径、项目文件和自动上下文都可能漏过。建议使用已脱敏的工作副本，图片另行打码并复核。[独立 Claude 插件](plugins/claude-code/README.md)也可脱离 Docker 单独使用 Python 规则。
 
@@ -110,23 +129,32 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 
 ### Claude Code 原生界面
 
-在工作区外创建私有词表 `~/.config/claude-text-guard/words.txt`，权限建议为 `600`。每行写一个专名，如虚构的「青柠松塔」。运行 `./privacy agent claude --native`，进入原生界面后先输入 `/privacy`。确认显示 `APG ready · dictionary loaded`。如果没有此命令、显示不可用或未加载词表，请先退出检查。首次使用请用虚构数据。
+在工作区外创建私有词表 `~/.config/claude-text-guard/words.txt`，权限建议为 `600`。每行写一个专名，如虚构的「青柠松塔」。运行 `./privacy agent claude --native`，进入原生界面后先输入 `/privacy`。确认显示 `APG ready · dictionary loaded`。如果没有此命令、显示不可用或未加载预期的词表，请先退出检查。首次使用请用虚构数据。
 
-输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。同一会话里相同写法复用占位符。助手照抄占位符时，本机普通回复显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
+输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。同一会话里相同写法可以复用占位符。离线模型可能再次遮盖生成的标签，这次命中就无法还原。如果助手原样返回仍然有效的占位符，本机普通回复可显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
 
 - 启动时检查 Claude Code 版本（2.1.354 起）、两个插件和本机过滤器。无词表时仅按规则和模型检测。词表在使用中失效会阻止后续普通提交，修改词表请重启。提示和模型扫描上限为 64 KiB。纯规则上下文批次上限为 512 KiB。过滤失败或超时可能阻断本轮。
 - 只把普通专名加入词表。识别出的凭据、邮箱等单向遮盖。提交事件中的附件会被拒绝。部分工具返回的文字也会过滤，部分初始上下文仅用规则。`--preview` 使用外部文字模式，显示的占位符格式会不同。
-- `node test/native.mjs` 测试事件处理。`./test/claude-native` 在断网容器中使用真实 Linux Claude Code、虚构词表和回环服务，需预先准备 `python:3.11-slim` 镜像。它检查多轮显示、记录钩子、清空和恢复、文件提及、词表失效、写入保护及 Read、Bash、Grep 回传。实际登录和第三方记忆插件需另行核验。
-
 - `/clear` 清空还原映射。发现其他客户端接入后，本次进程关闭显示还原。命令参数命中敏感内容时拒绝执行，避免误操作。直接编辑工具遇到未还原的标签会被拦截。Shell、外部 MCP 和自定义工具可能照常写入标签。
 - 每次模型请求前，用本机规则复查 Claude Code 提供的消息视图。发现未处理的旧文字、媒体或视图无法检查时停止。过长会话可能需要 `/clear`。它看不到最终请求的所有字段。直接加载插件并传 `--append-system-prompt` 可以把原文带进请求，项目启动器不接受此参数。不要依赖它清理历史文件、系统配置或其他插件。
 - 详见[插件使用边界和回归用例](plugins/claude-native/README.md)。
 
-## 同步 Magpie
+### Claude Code 测试
+
+`node test/native.mjs` 测试事件处理。离线集成测试需安装独立版 Linux Claude Code 并预先缓存 `python:3.11-slim` 镜像，再执行 `./test/claude-native`。测试在断网容器中使用虚构数据和回环服务，检查多轮显示、记录钩子、`/clear`、恢复会话、文件提及、命令参数、词表失效、Write 写入保护及 Read、Bash、Grep 回传。实际登录和第三方记忆插件需另行核验。
+
+## 构建、测试与同步 Magpie
 
 [子模块](third_party/magpie)和[文件清单](magpie.lock.json)固定同一次上游提交。普通克隆即可构建。要浏览上游可执行 `git submodule update --init --depth 1`。构建时从 Git 对象或固定版本压缩包读取所需文件，逐一校验后，在临时目录调整 Go 内部导入路径。
 
 ```sh
+# 测试还需要为 python3 安装 Pillow。
+python3 -I test/test_sync.py
+python3 -I test/check.py
+python3 -I test/service.py
+python3 -I test/agents.py
+python3 -I plugins/claude-code/tests/test_guard.py
+
 ./magpie check
 # 检查差异后，设置 SHA 为上游完整的 40 位提交号
 ./magpie trial "$SHA"
@@ -134,11 +162,13 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 git diff --cached --submodule=short
 ```
 
-试升级使用单独的镜像标签。正式更新在测试通过后暂存子模块指针和清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。许可、内嵌数据或模型版本变化时停止，需手动核对。
+执行 `./magpie trial`、`./magpie update` 或用 `./deploy` 安装新版本时，如果本机有 Node.js，会额外运行 `node test/native.mjs`。缺少 Node.js 时会提示跳过此项。
+
+建议在干净的独立工作目录中更新。试升级使用单独的镜像标签。正式更新在测试通过后暂存子模块指针和清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。许可、内嵌数据或模型版本变化时停止，需手动核对。可选回环测试 `./test/claude-check` 和 `plugins/claude-code/tests/check-offline.sh` 也需要独立版 Linux Claude Code 和本机已缓存的 `python:3.11-slim` 镜像。
 
 ## 发版与部署
 
-[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 main 也会测试并发版，PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。手动选择检查上游且所用文件无变化时也跳过发版。本机有 Node 时升级和试升级会额外运行原生插件单测，缺少 Node 时打印跳过提示。
+[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 `main` 也会测试并发版，包括仅修改文档的提交。PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。定时或手动检查上游时，所用文件没有变化就会跳过发版。
 
 可选部署需要 Bash、curl、flock、Git、本机 Docker、Python 及 Pillow。定时部署还需 systemd 用户服务。新版本先构建和测试，通过后再切换目录链接。
 
@@ -150,6 +180,6 @@ git diff --cached --submodule=short
 ./deploy rollback   # 切回上一次成功安装的版本
 ```
 
-用户服务运行时按本机时间 05:17 检查，随机延迟不超过 15 分钟。保留旧镜像才能回滚。启用定时更新即信任后续发布的代码在当前用户的 Docker 权限下运行。默认不修改任何客户端的登录信息或全局设置。
+用户服务运行时按本机时间 05:17 检查，随机延迟不超过 15 分钟。保留旧镜像才能回滚。如果旧服务无法报告状态，切换仍可继续，但无法沿用其并发和队列设置。启用定时更新即信任后续发布的代码在当前用户的 Docker 权限下运行。默认不修改任何客户端的登录信息或全局设置。
 
 原创部分采用 [MIT](LICENSE)。独立衍生自 [yetone/magpie](https://github.com/yetone/magpie) 的部分代码。上游与模型保留各自许可，分发自行构建的镜像前请核对[第三方声明](THIRD_PARTY_NOTICES)。
