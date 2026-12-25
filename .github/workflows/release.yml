@@ -65,6 +65,7 @@ jobs:
           else
             ./magpie build
             python3 -I test/check.py
+            python3 -I test/service.py
             python3 -I plugins/claude-code/tests/test_guard.py
           fi
           echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"
@@ -111,7 +112,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           gh auth setup-git
           if ! git diff --cached --quiet; then
-            git commit -m "Sync Magpie to $(jq -r .commit magpie.lock.json)"
+            git commit -m "chore(magpie): sync upstream to $(jq -r .commit magpie.lock.json)"
           fi
           tag="v0.1.$GITHUB_RUN_NUMBER"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi

@@ -14,6 +14,7 @@ if grep -Ev '^(filter|licenses/.*|\.dockerenv|dev/.*|etc/.*|proc/.*|sys/.*)$' "$
     exit 1
 fi
 ./magpie use-image "$tag"
+trap './privacy stop >/dev/null || true; docker rm "$cid" >/dev/null' EXIT
 ./privacy text -w test/terms.txt -i test/prompt.txt | grep -q '{{TERM_'
 ./privacy image --require-all -w test/terms.txt -i test/sample.png -o "$RUNNER_TEMP/out.png"
 docker save "$tag" | gzip -n > "agent-privacy-guard-linux-amd64.tar.gz"
