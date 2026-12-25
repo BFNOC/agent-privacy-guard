@@ -1,108 +1,334 @@
 #!/usr/bin/env -S python3 -I
-"""Run a single local filter. Never send input to a model service."""
+"""Filter one input locally, or explicitly relay a frame to a trusted SSH host."""
 import argparse
+import fcntl
+import hashlib
 import json
 import os
-import re
 from pathlib import Path
+import re
+import socket
+import stat
+import struct
 import subprocess
 import sys
+import time
 
-REVISION = json.loads(Path(__file__).with_name("magpie.lock.json").read_text())["commit"]
-TAG_FILE = Path(__file__).parent / ".cache" / ("image-" + REVISION)
+ROOT = Path(__file__).resolve().parent
 WORDS = Path.home() / ".config/claude-text-guard/words.txt"
+MAX_WORDS, MAX_TEXT, MAX_IMAGE = 256 << 10, 64 << 10, 16 << 20
+HEADER = struct.Struct("!4scII")
+REPLY = struct.Struct("!4scI")
+MAGIC = b"APG1"
+DOCKER = ["docker", "--host=unix:///var/run/docker.sock"]
+OPS = {"text": b"T", "image": b"I", "cover": b"C"}
+MAX_REPLY = 40 << 20
 
 
-def main():
-    p = argparse.ArgumentParser(description="离线预览文字，或将截图另存为打码 PNG。")
-    p.add_argument("mode", choices=["text", "image", "cover"], help="text 文本，image 敏感文字，cover 所有识别到的文字")
-    p.add_argument("-i", "--input", type=Path, help="输入文件。省略则从标准输入读取")
-    p.add_argument("-o", "--output", type=Path, help="仅写入新文件。图片模式须指定新的 PNG 路径")
-    group = p.add_mutually_exclusive_group()
-    group.add_argument("-w", "--words", type=Path, help="本机敏感词表，每行一项")
-    group.add_argument("--no-words", action="store_true", help="不用本机词表")
-    p.add_argument("--require-all", action="store_true", help="image 专用。指定词表中的每一项都须在截图 OCR 中出现")
-    args = p.parse_args()
-    if args.require_all and (args.mode!="image" or not args.words):
-        p.error("--require-all 仅适用于 image 且须明确传入 -w")
-    image = args.mode != "text"
-    if image and (not args.output or args.output.suffix.lower() != ".png"):
-        p.error("请用 -o 指定新的 .png 输出文件")
-    if args.output and os.path.lexists(args.output):
-        p.error("输出路径已经存在，拒绝覆盖")
-    if args.mode == "cover" and args.words:
-        p.error("cover 遮盖全部识别文字，无需词表")
-    cmd = ["docker", "--host=unix:///var/run/docker.sock", "run", "-i", "--rm",
-           "--network=none", "--pull=never", "--read-only", "--log-driver=none",
-           "--cap-drop=ALL", "--security-opt=no-new-privileges",
-           "--memory=1536m", "--memory-swap=1536m", "--pids-limit=64",
-           "--cpus=2", "-e", "GOMAXPROCS=2", "-e", "GOMEMLIMIT=1050MiB",
-           "-e", "GOTRACEBACK=none"]
-    opts = []
-    if args.mode != "cover" and not args.no_words:
-        words = args.words or (WORDS if os.path.lexists(WORDS) else None)
-        if words:
-            words = words.resolve(strict=True)
-            if not words.is_file() or words.stat().st_size > 256 * 1024 or "," in str(words):
-                p.error("词表不可用")
-            cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "--mount",
-                    f"type=bind,src={words},dst=/words.txt,readonly"]
-            opts = ["--require-all" if args.require_all else "--words"]
-        else:
-            print("未提供专用词表，校名和地名可能漏检。", file=sys.stderr)
-    if not TAG_FILE.is_file():
-        p.error("Run ./magpie build first.")
-    image_tag = TAG_FILE.read_text().strip()
-    if re.fullmatch(r"sha256:[0-9a-f]{64}", image_tag):
-        if "--user" not in cmd:
-            cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
-        # Only bind the six known files. Never expose other cache contents.
+def fail(reason):
+    raise SystemExit(reason)
+
+
+def tag():
+    rev = json.loads((ROOT / "magpie.lock.json").read_text())["commit"]
+    path = ROOT / ".cache" / ("image-" + rev)
+    if not path.is_file():
+        fail("Run ./magpie build or ./magpie use-image first.")
+    image = path.read_text().strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}|local/agent-privacy-guard:" +
+                        re.escape(rev[:12]) + "-[0-9a-f]{12}", image):
+        fail("Invalid image reference.")
+    return image
+
+
+def docker(args, data=None, timeout=30):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
+    return subprocess.run([*DOCKER, *args], input=data or b"", capture_output=True,
+                          env=env, timeout=timeout)
+
+
+def container(image):
+    cmd = ["run", "--rm", "--network=none", "--pull=never", "--read-only",
+           "--log-driver=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--memory=1536m", "--memory-swap=1536m", "--pids-limit=64", "--cpus=2",
+           "--user", f"{os.getuid()}:{os.getgid()}", "-e", "GOMAXPROCS=2",
+           "-e", "GOMEMLIMIT=1050MiB", "-e", "GOTRACEBACK=none"]
+    if image.startswith("sha256:"):
         for name in ("model_int8.onnx", "model_int8.onnx_data", "tokenizer.json",
                      "det.onnx", "rec.onnx", "rec.yml"):
-            path = TAG_FILE.parent / "models" / name
+            path = ROOT / ".cache/models" / name
             if path.is_symlink() or not path.is_file() or "," in str(path):
-                p.error("Run ./magpie use-image again to prepare model files.")
+                fail("Run ./magpie use-image again to prepare model files.")
             cmd += ["--mount", f"type=bind,src={path},dst=/models/{name},readonly"]
-    elif not re.fullmatch(r"local/agent-privacy-guard:" + re.escape(REVISION[:12]) + "-[0-9a-f]{12}", image_tag):
-        p.error("Invalid image tag. Run ./magpie build again.")
-    cmd += [image_tag, args.mode, *opts]
-    limit = 16 * 1024 * 1024 if image else 64 * 1024
-    if args.input:
-        with args.input.open("rb") as f:
+    return cmd
+
+
+def check_header(head):
+    magic, op, words, size = HEADER.unpack(head)
+    if (magic != MAGIC or op not in (b"T", b"I", b"S", b"C")
+            or words > MAX_WORDS or (op == b"S" and not words) or (op == b"C" and words)
+            or not 0 < size <= (MAX_TEXT if op == b"T" else MAX_IMAGE)):
+        fail("Invalid request frame.")
+    return words + size
+
+
+def unpack(reply):
+    magic, state, size = REPLY.unpack(reply[:REPLY.size])
+    data = reply[REPLY.size:]
+    if magic != MAGIC or state not in (b"Y", b"N") or not 0 < size <= MAX_REPLY or len(data) != size:
+        fail("Invalid response frame.")
+    if state == b"N":
+        # Never echo arbitrary text returned by a worker or an SSH login script.
+        safe = (b"no text recognized", b"required term not recognized", b"invalid dictionary",
+                b"model checksum mismatch", b"dictionary item remains in output",
+                b"no target recognized; review locally or try cover")
+        fail(data.decode() if data in safe else "Filter rejected the input. No result saved.")
+    return data
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        fail("Unsafe runtime directory.")
+
+
+def recv_exact(conn, n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = conn.recv(min(n - len(data), 65536))
+        if not chunk:
+            raise EOFError
+        data.extend(chunk)
+    return bytes(data)
+
+
+class Service:
+    def __init__(self, args):
+        self.args = args
+        self.image = tag()
+        uid = os.getuid()
+        key = hashlib.sha256(f"{ROOT}:{self.image}".encode()).hexdigest()[:16]
+        self.name = f"apg-{uid}-{key}"
+        # Stable across separate SSH connections, without trusting a shared directory.
+        base = Path(f"/tmp/apg-{uid}")
+        private_dir(base)
+        self.root = base / key
+        private_dir(self.root)
+        self.ipc = self.root / "ipc"
+        private_dir(self.ipc)
+        self.path = self.ipc / "filter.sock"
+
+    def connect(self):
+        conn = socket.socket(socket.AF_UNIX)
+        conn.settimeout(180)
+        try:
+            conn.connect(str(self.path))
+            return conn
+        except (FileNotFoundError, ConnectionRefusedError):
+            conn.close()
+            return None
+        except BaseException:
+            conn.close()
+            raise
+
+    def open(self, start):
+        conn = self.connect()
+        if conn is not None or not start:
+            return conn
+        # Only the first cold caller creates the container. The lock is released
+        # before doing inference and is never exposed in the container.
+        with (self.root / "start.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            conn = self.connect()
+            if conn is not None:
+                return conn
+            a = self.args
+            cmd = container(self.image) + ["-d", "--name", self.name, "--mount",
+                  f"type=bind,src={self.ipc},dst=/ipc", self.image, "serve",
+                  str(a.idle_timeout), str(a.text_workers), str(a.image_workers), str(a.max_queue)]
+            # --rm may still be releasing a just-expired container name.
+            for attempt in range(4):
+                started = docker(cmd)
+                if started.returncode == 0:
+                    break
+                if b"already in use" not in started.stderr or attempt == 3:
+                    fail("Cannot start the isolated filter. Check Docker and the installed image.")
+                time.sleep(0.25)
+                conn = self.connect()
+                if conn is not None:
+                    return conn
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                conn = self.connect()
+                if conn is not None:
+                    return conn
+                time.sleep(0.025)
+            fail("The filter socket did not become ready.")
+
+    def request(self, head, data=b"", control=False, start=True, stream=None):
+        # Retry an idle shutdown only before any payload has been admitted.
+        for attempt in range(2):
+            conn = self.open(start)
+            if conn is None:
+                return None
+            with conn:
+                try:
+                    conn.sendall(head)
+                    if not control:
+                        if recv_exact(conn, 1) != b"+":
+                            fail("Filter queue full or timed out. No input sent.")
+                except (EOFError, ConnectionError):
+                    if attempt or control:
+                        raise
+                    continue
+                if stream is not None:
+                    # Keep queued screenshots out of the remote bridge's heap too.
+                    length = check_header(head)
+                    data = stream.read(length + 1)
+                    if len(data) != length:
+                        fail("Incomplete or trailing input.")
+                if data:
+                    conn.sendall(data)
+                prefix = recv_exact(conn, REPLY.size)
+                size = REPLY.unpack(prefix)[2]
+                if size > MAX_REPLY:
+                    fail("Invalid response length.")
+                return prefix + recv_exact(conn, size)
+
+    def control(self, op):
+        reply = self.request(HEADER.pack(MAGIC, op, 0, 0), control=True, start=op == b"R")
+        if reply is None:
+            return {"running": False}
+        state = json.loads(unpack(reply))
+        return {"running": False} if op == b"X" else {"running": True, **state}
+
+
+def relay(host, frame):
+    if not re.fullmatch(r"(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9][a-zA-Z0-9_.-]*", host):
+        fail("Use a trusted SSH config alias or user@host.")
+    cmd = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+           "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10",
+           "--", host, 'exec "$HOME/.local/share/agent-privacy-guard/current/privacy" bridge']
+    result = subprocess.run(cmd, input=frame, capture_output=True, timeout=315)
+    if result.returncode:
+        fail("SSH relay failed. Check the host key, login and server installation.")
+    return result.stdout
+
+
+def bridge(args):
+    # The server never takes a path, control operation or command from the client.
+    head = sys.stdin.buffer.read(HEADER.size)
+    check_header(head)
+    sys.stdout.buffer.write(Service(args).request(head, stream=sys.stdin.buffer))
+
+
+def duration(value):
+    match = re.fullmatch(r"([0-9]+)([smh]?)", value)
+    if match:
+        n = int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[match[2]]
+        if 1 <= n <= 86400:
+            return n
+    raise argparse.ArgumentTypeError("expected 1s to 24h")
+
+
+def read_input(path, limit):
+    if path:
+        if not path.is_file():
+            fail("Expected a regular file.")
+        with path.open("rb") as f:
             data = f.read(limit + 1)
     else:
         data = sys.stdin.buffer.read(limit + 1)
     if not data or len(data) > limit:
-        p.error("内容为空或超出大小限制")
-    env = {k: v for k,v in os.environ.items() if not k.startswith("DOCKER_")}
-    proc = subprocess.run(cmd, input=data, capture_output=True, env=env, timeout=150)
-    if proc.returncode or not proc.stdout:
-        # Known status messages contain no paths, text or model output.
-        status = proc.stderr.splitlines()[:1]
-        safe = {b"offline filter: " + s for s in [
-            b"no text recognized", b"no target recognized; review locally or try cover",
-            b"expected PNG or JPEG", b"unsupported dimensions", b"invalid dictionary",
-            b"required term not recognized", b"expected UTF-8 text", b"model checksum mismatch", b"text remains after two masking passes",
-            b"dictionary item remains in output", b"invalid image", b"too much recognized text"]}
-        if status and status[0] in safe:
-            print(status[0].decode(), file=sys.stderr)
-        print("处理失败，未写入结果。请核对本机镜像、输入和词表。", file=sys.stderr)
-        return 2
-    if image and not proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
-        p.error("输出图片格式不正确")
+        fail("Empty or oversized input.")
+    return data
+
+
+def main():
+    p = argparse.ArgumentParser(description="本地文字与截图脱敏。仅 remote 模式通过 SSH 传输原文和词表。")
+    p.add_argument("action", choices=[*OPS, "start", "status", "stop", "bridge"],
+                   help="text 文本，image 敏感文字，cover 所有识别文字。start/status/stop 管理本机服务，bridge 供 SSH 调用")
+    p.add_argument("--mode", choices=["once", "resident", "auto", "remote"], default="auto",
+                   help="once 单次，auto 按需加空闲退出（默认），resident 常驻，remote 指定 SSH 主机")
+    p.add_argument("--ssh", metavar="HOST", help="remote 专用，指定可信 SSH 主机")
+    p.add_argument("--idle-timeout", type=duration, help="自动模式空闲时间，默认 15m")
+    p.add_argument("--text-workers", type=int, choices=range(1, 5), help="启动时设置，默认 2")
+    p.add_argument("--image-workers", type=int, choices=(1, 2), help="启动时设置，默认 1")
+    p.add_argument("--max-queue", type=int, choices=range(1, 257), metavar="1..256", help="启动时设置，默认 64")
+    p.add_argument("-i", "--input", type=Path, help="输入路径，默认从标准输入读取")
+    p.add_argument("-o", "--output", type=Path, help="仅写入新文件，图片须指定 PNG 路径")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("-w", "--words", type=Path, help="敏感词表，每行一项")
+    group.add_argument("--no-words", action="store_true", help="忽略默认词表")
+    p.add_argument("--require-all", action="store_true", help="要求截图 OCR 识别到 -w 指定的每一项")
+    args = p.parse_args()
+    limits = {"idle_timeout": 900, "text_workers": 2, "image_workers": 1, "max_queue": 64}
+    for option, default in limits.items():
+        if getattr(args, option) is None:
+            setattr(args, option, default)
+        elif (args.mode in ("once", "remote") or args.action in ("stop", "status")
+              or (option == "idle_timeout" and (args.mode == "resident" or args.action == "start"))):
+            p.error("--" + option.replace("_", "-") + " does not apply here")
+    if (args.mode == "remote") != (args.ssh is not None):
+        p.error("remote requires --ssh HOST and other modes forbid it")
+    if args.action not in OPS:
+        if any((args.input, args.output, args.words, args.no_words, args.require_all, args.mode != "auto")):
+            p.error("Local service commands do not take input or transport options.")
+        if args.action == "bridge":
+            return bridge(args)
+        s = Service(args)
+        print(json.dumps(s.control({"start": b"R", "status": b"?", "stop": b"X"}[args.action])))
+        return
+    if args.require_all and (args.action != "image" or not args.words):
+        p.error("--require-all needs image and -w")
+    image = args.action != "text"
+    if image and (not args.output or args.output.suffix.lower() != ".png"):
+        p.error("Specify a new PNG with -o.")
+    if args.output and os.path.lexists(args.output):
+        p.error("Refusing to overwrite an existing file.")
+    if args.mode == "remote" and args.action != "cover" and not (args.words or args.no_words):
+        p.error("remote needs an explicit -w FILE or --no-words")
+    if args.action == "cover" and args.words:
+        p.error("cover does not use a dictionary")
+    words = b""
+    if args.action != "cover" and not args.no_words:
+        source = args.words or (WORDS if os.path.lexists(WORDS) else None)
+        if source:
+            words = read_input(source, MAX_WORDS)
+        else:
+            print("未提供专用词表，校名和地名可能漏检。", file=sys.stderr)
+    data = read_input(args.input, MAX_IMAGE if image else MAX_TEXT)
+    op = b"S" if args.require_all else OPS[args.action]
+    head = HEADER.pack(MAGIC, op, len(words), len(data))
+    body = words + data
+    if args.mode == "remote":
+        reply = relay(args.ssh, head + body)
+    elif args.mode == "once":
+        ref = tag()
+        proc = docker(container(ref) + ["-i", ref, "pipe"], head + body, timeout=180)
+        if proc.returncode:
+            fail("One-shot filter failed.")
+        reply = proc.stdout
+    else:
+        service = Service(args)
+        if args.mode == "resident":
+            service.control(b"R")
+        reply = service.request(head, body)
+    out = unpack(reply)
+    if image and not out.startswith(b"\x89PNG\r\n\x1a\n"):
+        fail("Invalid PNG.")
     if args.output:
-        # Exclusive creation protects the input even if the output is a symlink.
         with args.output.open("xb") as f:
-            f.write(proc.stdout)
+            f.write(out)
         print("已另存，请在本机检查是否漏遮。", file=sys.stderr)
     else:
-        sys.stdout.buffer.write(proc.stdout)
-    return 0
+        sys.stdout.buffer.write(out)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        sys.exit(main())
-    except (OSError, subprocess.TimeoutExpired):
-        sys.exit("无法读取、运行或保存结果。请核对本机 Docker、文件权限和处理时间。")
+        main()
+    except (OSError, EOFError, ValueError, struct.error, subprocess.TimeoutExpired):
+        sys.exit("过滤失败，请检查输入、连接和本地服务。")

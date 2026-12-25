@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"image"
 	"image/draw"
 	_ "image/jpeg"
@@ -84,7 +83,7 @@ func hits(ll []line, o redact.Options, requireAll bool) []bool {
 	ends := make([]int, len(ll))
 	for i, l := range ll {
 		c := compact(l.s)
-		marked[i] = labelsInImage.MatchString(c) || redact.Preview(l.s, o) != l.s || (c != l.s && redact.Preview(c, o) != c)
+		marked[i] = labelsInImage.MatchString(c) || redact.RequestPreview(l.s, o) != l.s || (c != l.s && redact.RequestPreview(c, o) != c)
 		all.WriteString(c)
 		ends[i] = all.Len()
 	}
@@ -118,7 +117,7 @@ func hits(ll []line, o redact.Options, requireAll bool) []bool {
 	return marked
 }
 
-func maskImage(input []byte, o redact.Options, all, requireAll bool) []byte {
+func maskImage(r *ppocr.Reader, input []byte, o redact.Options, all, requireAll bool) []byte {
 	cfg, typ, err := image.DecodeConfig(bytes.NewReader(input))
 	if err != nil || (typ != "png" && typ != "jpeg") {
 		stop("expected PNG or JPEG")
@@ -133,10 +132,6 @@ func maskImage(input []byte, o redact.Options, all, requireAll bool) []byte {
 	p := image.NewRGBA(src.Bounds())
 	draw.Draw(p, p.Bounds(), image.White, image.Point{}, draw.Src)
 	draw.Draw(p, p.Bounds(), src, src.Bounds().Min, draw.Over)
-	r, err := ppocr.New(load("det.onnx"), load("rec.onnx"), load("rec.yml"))
-	if err != nil {
-		stop("PP-OCR unavailable")
-	}
 	// Recheck on a copy erasing masked lines to white. Dense rows of black
 	// bars can be detected as a new vertical text region by the recognizer.
 	scan := image.NewRGBA(p.Bounds())
@@ -169,7 +164,6 @@ func maskImage(input []byte, o redact.Options, all, requireAll bool) []byte {
 			if png.Encode(&buf, p) != nil {
 				stop("encoding failed")
 			}
-			fmt.Fprintf(os.Stderr, "masked regions=%d; manual inspection required\n", count)
 			return buf.Bytes()
 		}
 		if pass == 2 {

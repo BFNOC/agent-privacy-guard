@@ -3,6 +3,7 @@
 !go.sum
 !main.go
 !image.go
+!service.go
 !internal/
 !internal/**
 !models.lock.json

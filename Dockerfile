@@ -3,7 +3,7 @@ WORKDIR /src
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOWORK=off
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
-COPY main.go image.go models.lock.json ./
+COPY main.go image.go service.go models.lock.json ./
 COPY internal/ ./internal/
 ENV GOPROXY=off
 RUN go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/filter .
@@ -14,6 +14,7 @@ ARG MODELS_LOCK
 LABEL org.opencontainers.image.source="https://github.com/BFNOC/agent-privacy-guard" \
       org.opencontainers.image.description="Offline text and screenshot redaction. Mount verified local weights at /models." \
       org.opencontainers.image.licenses="MIT" \
+      io.github.bfnoc.protocol="APG1" \
       io.github.bfnoc.magpie-lock=$MAGPIE_LOCK \
       io.github.bfnoc.models-lock=$MODELS_LOCK
 COPY --chmod=0555 licenses/ /licenses/

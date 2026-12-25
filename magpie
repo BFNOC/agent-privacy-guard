@@ -23,7 +23,7 @@ PACKAGES = ("lazyre", "pii/guard", "pii/guard/coreml", "pii/guard/levelzero",
 EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
           "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
-INPUTS = ("go.mod", "go.sum", "main.go", "image.go", "models.lock.json",
+INPUTS = ("go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
           "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES")
 LICENSES = ("Apache-2.0.txt", "Go-LICENSE", "MPL-2.0.txt", "Magpie-MIT.txt",
             "MiniLM-MIT.txt", "Unicode-3.0.txt", "jieba-MIT.txt", "stringish-LICENSE",
@@ -194,6 +194,8 @@ def use_image(image, current, models):
     meta = json.loads(subprocess.check_output(
         ["docker", "image", "inspect", image], env=docker_env()))[0]
     labels = meta["Config"]["Labels"] or {}
+    if labels.get("io.github.bfnoc.protocol") != "APG1":
+        raise ValueError("incompatible filter protocol; use the matching release")
     for key, digest in locks(ROOT).items():
         if labels.get("io.github.bfnoc." + key.lower().replace("_", "-")) != digest:
             raise ValueError("image and checkout differ; use the matching release")
@@ -204,7 +206,7 @@ def use_image(image, current, models):
 
 def build(lock, files, models, runtime=False):
     fingerprint = sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
-                              for f in (*INPUTS, "magpie", *("licenses/" + n for n in LICENSES))))
+                              for f in (*INPUTS, "magpie", "adapters/preview.go", *("licenses/" + n for n in LICENSES))))
     tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint[:12]
     with TemporaryDirectory() as temp:
         stage = Path(temp)
@@ -220,6 +222,10 @@ def build(lock, files, models, runtime=False):
             if name.endswith(".go"):
                 data = data.replace(b"github.com/yetone/magpie/internal/", IMPORT)
             dst.write_bytes(data)
+        adapter = stage / "internal/redact/apg_preview.go"
+        if adapter.exists():
+            raise ValueError("upstream conflicts with the request preview adapter")
+        shutil.copyfile(ROOT / "adapters/preview.go", adapter)
         command = ["docker", "build", "-t", tag]
         if runtime:
             tag = "local/agent-privacy-guard:runtime"

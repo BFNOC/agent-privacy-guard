@@ -10,9 +10,11 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/BFNOC/agent-privacy-guard/internal/pii/guard"
+	"github.com/BFNOC/agent-privacy-guard/internal/ppocr"
 	"github.com/BFNOC/agent-privacy-guard/internal/redact"
 )
 
@@ -23,7 +25,11 @@ const modelDir = "/models"
 const maxText = 64 << 10
 const maxImage = 16 << 20
 
-func stop(why string) {
+type filterError string
+
+func stop(why string) { panic(filterError(why)) }
+
+func fail(why string) {
 	fmt.Fprintln(os.Stderr, "offline filter:", why)
 	os.Exit(2)
 }
@@ -37,7 +43,7 @@ func verify(imageMode bool) {
 		stop("invalid model manifest")
 	}
 	for _, f := range files {
-		if !imageMode && (f.File == "det.onnx" || strings.HasPrefix(f.File, "rec.")) {
+		if imageMode != (f.File == "det.onnx" || strings.HasPrefix(f.File, "rec.")) {
 			continue
 		}
 		data, err := os.ReadFile(modelDir + "/" + f.File)
@@ -62,13 +68,8 @@ func read(r io.Reader, limit int) []byte {
 	return b
 }
 
-func dictionary() []string {
-	f, err := os.Open("/words.txt")
-	if err != nil {
-		stop("cannot open dictionary")
-	}
-	defer f.Close()
-	s := strings.TrimPrefix(checkedText(read(f, 256<<10)), "\uFEFF")
+func dictionary(data []byte) []string {
+	s := strings.TrimPrefix(checkedText(data), "\uFEFF")
 	var words []string
 	for _, line := range strings.Split(s, "\n") {
 		line = strings.TrimSpace(line)
@@ -107,59 +108,108 @@ func classifier(m *guard.Model) redact.Model {
 	}
 }
 
-func main() {
+// Each model is initialized at most once per process, including on first
+// concurrent use. Text requests never have to wait for OCR to initialize.
+var textModel = sync.OnceValue(func() *guard.Model {
+	verify(false)
+	model, err := guard.Load(modelDir)
+	if err != nil {
+		stop("AstrLink unavailable")
+	}
+	return model
+})
+var imageModel = sync.OnceValue(func() *ppocr.Reader {
+	verify(true)
+	r, err := ppocr.New(load("det.onnx"), load("rec.onnx"), load("rec.yml"))
+	if err != nil {
+		stop("PP-OCR unavailable")
+	}
+	return r
+})
+
+func process(mode byte, list, data []byte) (out []byte, failure string) {
 	defer func() {
-		if recover() != nil {
-			stop("processing failed")
-		}
-	}()
-	if len(os.Args) < 2 || len(os.Args) > 3 {
-		stop("expected text, image or cover")
-	}
-	mode := os.Args[1]
-	if mode != "text" && mode != "image" && mode != "cover" {
-		stop("invalid mode")
-	}
-	opts := redact.Options{Secrets: true, Personal: true, MinScore: guard.MinScore, NamesByModel: true}
-	required := len(os.Args) == 3 && os.Args[2] == "--require-all" && mode == "image"
-	if len(os.Args) == 3 {
-		if !required && os.Args[2] != "--words" {
-			stop("invalid option")
-		}
-		opts.Words = dictionary()
-	}
-	limit := maxImage
-	if mode == "text" {
-		limit = maxText
-	}
-	data := read(os.Stdin, limit)
-	verify(mode != "text")
-	redact.SetKeyPath("")
-	if mode != "cover" {
-		model, err := guard.Load(modelDir)
-		if err != nil {
-			stop("AstrLink unavailable")
-		}
-		defer model.Close()
-		opts.Model = classifier(model)
-	}
-	var result []byte
-	if mode == "text" {
-		raw := checkedText(data)
-		if strings.TrimSpace(raw) == "" {
-			stop("empty text")
-		}
-		out := redact.Preview(raw, opts)
-		for _, term := range opts.Words {
-			if strings.Contains(out, term) {
-				stop("dictionary item remains in output")
+		if e := recover(); e != nil {
+			out, failure = nil, "processing failed"
+			if reason, ok := e.(filterError); ok {
+				failure = string(reason)
 			}
 		}
-		result = []byte(out)
-	} else {
-		result = maskImage(data, opts, mode == "cover", required)
+	}()
+	opts := redact.Options{Secrets: true, Personal: true, MinScore: guard.MinScore, NamesByModel: true}
+	if len(list) > 0 {
+		opts.Words = dictionary(list)
+	}
+	if mode != 'C' {
+		opts.Model = classifier(textModel())
+	}
+	if mode != 'T' {
+		return maskImage(imageModel(), data, opts, mode == 'C', mode == 'S'), ""
+	}
+	raw := checkedText(data)
+	if strings.TrimSpace(raw) == "" {
+		stop("empty text")
+	}
+	result := redact.RequestPreview(raw, opts)
+	for _, term := range opts.Words {
+		if strings.Contains(result, term) {
+			stop("dictionary item remains in output")
+		}
+	}
+	return []byte(result), ""
+}
+
+func main() {
+	defer func() {
+		if e := recover(); e != nil {
+			if reason, ok := e.(filterError); ok {
+				fail(string(reason))
+			}
+			fail("processing failed")
+		}
+	}()
+	redact.SetKeyPath("")
+	if len(os.Args) == 6 && os.Args[1] == "serve" {
+		serve(os.Args[2:])
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "pipe" {
+		if !exchange(os.Stdin, os.Stdout, nil) {
+			fail("invalid frame")
+		}
+		return
+	}
+	// Keep the original direct container entry point for scripts.
+	if len(os.Args) < 2 || len(os.Args) > 3 {
+		fail("expected text, image or cover")
+	}
+	mode := map[string]byte{"text": 'T', "image": 'I', "cover": 'C'}[os.Args[1]]
+	if mode == 0 {
+		fail("invalid mode")
+	}
+	var words []byte
+	if len(os.Args) == 3 {
+		if os.Args[2] == "--require-all" && mode == 'I' {
+			mode = 'S'
+		} else if os.Args[2] != "--words" {
+			fail("invalid option")
+		}
+		f, err := os.Open("/words.txt")
+		if err != nil {
+			fail("cannot open dictionary")
+		}
+		words = read(f, maxWords)
+		f.Close()
+	}
+	limit := maxImage
+	if mode == 'T' {
+		limit = maxText
+	}
+	result, problem := process(mode, words, read(os.Stdin, limit))
+	if problem != "" {
+		fail(problem)
 	}
 	if _, err := os.Stdout.Write(result); err != nil {
-		stop("output failed")
+		fail("output failed")
 	}
 }

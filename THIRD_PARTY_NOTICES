@@ -5,7 +5,8 @@ Magpie by yetone (MIT)
 https://github.com/yetone/magpie
 See licenses/Magpie-MIT.txt. The commit and SHA-256 of each selected file
 are in magpie.lock.json. Builds use internal/{lazyre,pii/guard,ppocr,redact,steady}.
-Import paths are rewritten locally for this Go module. No Magpie gateway,
+The build rewrites imports for this Go module and adds adapters/preview.go
+to the staged redact package for per-request placeholders. No Magpie gateway,
 desktop client, or upstream user state is included.
 The embedded Chinese word list internal/redact/zhdict.txt contains a subset
 of jieba v0.42.1. Copyright (c) 2013 Sun Junyi, MIT. See licenses/jieba-MIT.txt.
