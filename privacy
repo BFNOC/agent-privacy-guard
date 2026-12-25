@@ -53,7 +53,17 @@ def main():
     if not TAG_FILE.is_file():
         p.error("Run ./magpie build first.")
     image_tag = TAG_FILE.read_text().strip()
-    if not re.fullmatch(r"local/agent-privacy-guard:" + re.escape(REVISION[:12]) + "-[0-9a-f]{12}", image_tag):
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", image_tag):
+        if "--user" not in cmd:
+            cmd += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        # Only bind the six known files. Never expose other cache contents.
+        for name in ("model_int8.onnx", "model_int8.onnx_data", "tokenizer.json",
+                     "det.onnx", "rec.onnx", "rec.yml"):
+            path = TAG_FILE.parent / "models" / name
+            if path.is_symlink() or not path.is_file() or "," in str(path):
+                p.error("Run ./magpie use-image again to prepare model files.")
+            cmd += ["--mount", f"type=bind,src={path},dst=/models/{name},readonly"]
+    elif not re.fullmatch(r"local/agent-privacy-guard:" + re.escape(REVISION[:12]) + "-[0-9a-f]{12}", image_tag):
         p.error("Invalid image tag. Run ./magpie build again.")
     cmd += [image_tag, args.mode, *opts]
     limit = 16 * 1024 * 1024 if image else 64 * 1024

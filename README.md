@@ -35,6 +35,26 @@ Use a private UTF-8 word list with one literal per line. Blank lines and comment
 
 In image mode, `--require-all -w FILE` requires OCR to find **each listed term at least once** after normalization. A missing term stops processing. This cannot prove that every occurrence was covered. Limits are 64 KiB of text, or 16 MiB of PNG/JPEG up to 4096 pixels per side and 8 megapixels total. The launcher sets a 2 CPU and 1536 MiB container limit.
 
+## Prebuilt image
+
+Each release publishes a Linux amd64 runtime without model weights. Use the matching code checkout. The following commands download the runtime, verify matching lock labels, fetch the six pinned model files locally, and enable the image by its local ID.
+
+```sh
+image=ghcr.io/bfnoc/agent-privacy-guard:latest
+docker pull "$image"
+./magpie use-image "$image"
+./privacy text -w test/terms.txt -i test/prompt.txt
+```
+
+If GitHub Packages requires login, download the matching image archive and checksums from [Releases](https://github.com/BFNOC/agent-privacy-guard/releases/latest). Check the SHA-256 and set `VERSION` to that release's tag including the leading `v`.
+
+```sh
+docker load -i agent-privacy-guard-linux-amd64.tar.gz
+./magpie use-image "ghcr.io/bfnoc/agent-privacy-guard:$VERSION"
+```
+
+The launcher mounts only the six model files read-only. Keep `.cache/models` while using the prebuilt image. Run `./magpie build` to return to a locally built image. Use `./magpie runtime` to build just the weight-free runtime.
+
 ## Agent integration
 
 Use reviewed copies with any client. The separate [Claude Code plugin](plugins/claude-code/README.md) can block matching prompts and filter selected text tool results. Its Python rules work without Docker. The plugin does not automatically OCR attachments. `plugins/claude-code/guard.py chat` starts Claude Code and can send filtered text to your configured provider. The CLI's offline guarantee applies to filtering only.
@@ -60,7 +80,7 @@ Trial uses a separate image tag. Update stages the tested lock and Git pointer. 
 
 ## Releases and deployment
 
-GitHub Actions checks upstream daily at **19:17 UTC**. Changes to the selected packages trigger a build and synthetic tests. An independent job reconstructs the lock, verifies its digest, updates the pointer and publishes a source archive with SHA-256. Pushes to main also test and release. Pull requests only test. Disable the workflow to pause automatic upstream adoption. Tests cannot establish the safety of every upstream change.
+GitHub Actions checks the Magpie default branch daily at **19:17 UTC**. Changes to the selected packages trigger a build and synthetic tests. An independent job reconstructs the lock, verifies its digest, updates the pointer and publishes a source archive with SHA-256. Pushes to main also test and release. Pull requests only test. Disable the workflow to pause automatic upstream adoption. Tests cannot establish the safety of every upstream change.
 
 On a trusted Linux machine with Git, curl, Bash, flock, Docker, Python and Pillow, choose an installation mode.
 

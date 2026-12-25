@@ -29,6 +29,26 @@ cd agent-privacy-guard
 - 默认读取本机 `~/.config/claude-text-guard/words.txt`。每行一个字面词，忽略空行和以 `#` 开头的注释。可用 `-w` 指定词表或 `--no-words` 忽略词表。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
 - 图片模式下，`--require-all -w 文件` 要求每个词经归一化后在 OCR 结果中至少出现一次。漏掉任何一项都不生成结果。即使通过，也无法保证同一词的所有出现位置都已遮盖。
 
+## 直接使用预构建镜像
+
+每次发版都生成不含模型权重的 Linux amd64 镜像。请在对应版本的源码目录中操作。命令会检查镜像上的清单摘要，下载并校验 6 个模型相关文件，随后按本机镜像 ID 启用。
+
+```sh
+image=ghcr.io/bfnoc/agent-privacy-guard:latest
+docker pull "$image"
+./magpie use-image "$image"
+./privacy text -w test/terms.txt -i test/prompt.txt
+```
+
+若 GitHub Packages 要求登录，可从[最新发布页](https://github.com/BFNOC/agent-privacy-guard/releases/latest)下载镜像归档和校验值。核对 SHA-256 后将 `VERSION` 设为含 `v` 的发布标签，再执行以下命令。
+
+```sh
+docker load -i agent-privacy-guard-linux-amd64.tar.gz
+./magpie use-image "ghcr.io/bfnoc/agent-privacy-guard:$VERSION"
+```
+
+启动器仅将 6 个模型相关文件只读挂载到容器。使用预构建镜像时请保留 `.cache/models`。执行 `./magpie build` 可切回本地构建的完整镜像。仅构建无权重镜像可用 `./magpie runtime`。
+
 ## 客户端
 
 任何 Agent 都可使用检查过的副本。[Claude Code 文本插件](plugins/claude-code/README.md)可单独加载，按本地规则拦截提示词，处理部分工具输出。插件不会自动给附件做 OCR。
@@ -55,7 +75,7 @@ git diff --cached --submodule=short
 
 ## 发版与部署
 
-[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查上游。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 main 也会测试并发版，PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。
+[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 main 也会测试并发版，PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。
 
 可选部署需要 Bash、curl、flock、Git、本机 Docker、Python 及 Pillow。定时部署还需 systemd 用户服务。新版本先构建和测试，通过后再切换目录链接。
 

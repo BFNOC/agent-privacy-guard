@@ -8,10 +8,19 @@ COPY internal/ ./internal/
 ENV GOPROXY=off
 RUN go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/filter .
 
-FROM scratch
-COPY --chmod=0555 models/ /models/
+FROM scratch AS runtime
+ARG MAGPIE_LOCK
+ARG MODELS_LOCK
+LABEL org.opencontainers.image.source="https://github.com/BFNOC/agent-privacy-guard" \
+      org.opencontainers.image.description="Offline text and screenshot redaction. Mount verified local weights at /models." \
+      org.opencontainers.image.licenses="MIT" \
+      io.github.bfnoc.magpie-lock=$MAGPIE_LOCK \
+      io.github.bfnoc.models-lock=$MODELS_LOCK
 COPY --chmod=0555 licenses/ /licenses/
 COPY --chmod=0444 LICENSE THIRD_PARTY_NOTICES magpie.lock.json models.lock.json /licenses/
 COPY --from=builder --chmod=0555 /out/filter /filter
 USER 65532:65532
 ENTRYPOINT ["/filter"]
+
+FROM runtime AS offline
+COPY --chmod=0555 models/ /models/

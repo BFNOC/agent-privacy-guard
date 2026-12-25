@@ -71,6 +71,17 @@ jobs:
           echo "digest=$(sha256sum magpie.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "publish=yes" >> "$GITHUB_OUTPUT"
 
+      - name: Check and package the weight-free runtime
+        if: steps.verify.outputs.publish == 'yes'
+        run: .github/export-image.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.verify.outputs.publish == 'yes' && github.event_name != 'pull_request'
+        with:
+          name: runtime
+          path: agent-privacy-guard-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
   release:
     needs: verify
     if: github.repository == 'BFNOC/agent-privacy-guard' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.verify.outputs.publish == 'yes'
@@ -87,7 +98,11 @@ jobs:
           PIN: ${{ needs.verify.outputs.pin }}
           EXPECTED: ${{ needs.verify.outputs.digest }}
         run: python3 -I .github/repin.py
-      - name: Publish source and SHA-256
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime
+          path: ${{ runner.temp }}/runtime
+      - name: Publish source, image and SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -104,7 +119,36 @@ jobs:
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
           name="agent-privacy-guard-$tag"
           git archive --prefix="$name/" --format=tar.gz -o "$name.tar.gz" HEAD
-          sha256sum "$name.tar.gz" > SHA256SUMS
+          image="agent-privacy-guard-linux-amd64.tar.gz"
+          cp "$RUNNER_TEMP/runtime/$image" .
+          sha256sum "$name.tar.gz" "$image" > SHA256SUMS
           gh release create "$tag" --verify-tag --title "Agent Privacy Guard $tag" \
-            --notes "Source release. Magpie $(jq -r .commit magpie.lock.json). Run ./magpie build to fetch verified dependencies and build locally. Model weights are excluded." \
-            "$name.tar.gz" SHA256SUMS
+            --notes "Source and Linux amd64 container. Magpie $(jq -r .commit magpie.lock.json). Run ./magpie build to fetch verified dependencies and build locally. Model weights are excluded." \
+            "$name.tar.gz" "$image" SHA256SUMS
+
+  registry:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: runtime
+      - name: Push the tested runtime to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/bfnoc/agent-privacy-guard
+          version="v0.1.$GITHUB_RUN_NUMBER"
+          docker load -i agent-privacy-guard-linux-amd64.tar.gz
+          docker tag "$image:$version" "$image:latest"
+          export DOCKER_CONFIG="$RUNNER_TEMP/registry-login"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$version"
+          docker push "$image:latest"
+          docker logout ghcr.io

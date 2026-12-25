@@ -163,7 +163,46 @@ def candidate(old, rev, models):
     return new, files
 
 
-def build(lock, files, models):
+def docker_env():
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("DOCKER_", "BUILDKIT_", "BUILDX_"))}
+    env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+    return env
+
+
+def locks(directory):
+    return {name.upper() + "_LOCK": sha((directory / (name + ".lock.json")).read_bytes())
+            for name in ("magpie", "models")}
+
+
+def model_files(models):
+    paths = []
+    for m in models:
+        name = m["file"]
+        if not re.fullmatch(r"[a-zA-Z0-9_]+[.][a-z_]+", name):
+            raise ValueError("unsafe model filename")
+        cached = CACHE / "models" / name
+        url = "https://huggingface.co/{repo}/resolve/{rev}/{path}".format(**m)
+        fetch(url, cached, m["size"], m["sha256"])
+        paths.append(cached)
+    return paths
+
+
+def use_image(image, current, models):
+    if not re.fullmatch(r"(ghcr.io/bfnoc/agent-privacy-guard:(latest|v[0-9]+[.][0-9]+[.][0-9]+)|local/agent-privacy-guard:runtime)", image):
+        raise ValueError("expected a downloaded Agent Privacy Guard version or latest")
+    meta = json.loads(subprocess.check_output(
+        ["docker", "image", "inspect", image], env=docker_env()))[0]
+    labels = meta["Config"]["Labels"] or {}
+    for key, digest in locks(ROOT).items():
+        if labels.get("io.github.bfnoc." + key.lower().replace("_", "-")) != digest:
+            raise ValueError("image and checkout differ; use the matching release")
+    model_files(models)
+    (CACHE / ("image-" + current)).write_text(meta["Id"] + "\n")
+    print("Ready:", image, "(local weights)")
+
+
+def build(lock, files, models, runtime=False):
     fingerprint = sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
                               for f in (*INPUTS, "magpie", *("licenses/" + n for n in LICENSES))))
     tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint[:12]
@@ -181,19 +220,20 @@ def build(lock, files, models):
             if name.endswith(".go"):
                 data = data.replace(b"github.com/yetone/magpie/internal/", IMPORT)
             dst.write_bytes(data)
-        (stage / "models").mkdir()
-        for m in models:
-            name = m["file"]
-            if not re.fullmatch(r"[a-zA-Z0-9_]+[.][a-z_]+", name):
-                raise ValueError("unsafe model filename")
-            cached = CACHE / "models" / name
-            url = "https://huggingface.co/{repo}/resolve/{rev}/{path}".format(**m)
-            fetch(url, cached, m["size"], m["sha256"])
-            shutil.copyfile(cached, stage / "models" / name)
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("DOCKER_", "BUILDKIT_", "BUILDX_"))}
-        env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
-        subprocess.run(["docker", "build", "-t", tag, "."], cwd=stage, env=env, check=True)
+        command = ["docker", "build", "-t", tag]
+        if runtime:
+            tag = "local/agent-privacy-guard:runtime"
+            command = ["docker", "build", "--target", "runtime", "-t", tag]
+            for key, digest in locks(stage).items():
+                command.extend(["--build-arg", key + "=" + digest])
+        else:
+            (stage / "models").mkdir()
+            for cached in model_files(models):
+                shutil.copyfile(cached, stage / "models" / cached.name)
+        subprocess.run([*command, "."], cwd=stage, env=docker_env(), check=True)
+    if runtime:
+        print("Built", tag, "without weights", flush=True)
+        return
     CACHE.mkdir(exist_ok=True)
     (CACHE / ("image-" + lock["commit"])).write_text(tag + "\n")
     print("Built", tag, flush=True)
@@ -201,11 +241,11 @@ def build(lock, files, models):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["check", "build", "trial", "update"])
-    parser.add_argument("commit", nargs="?", help="full reviewed commit for trial/update")
+    parser.add_argument("command", choices=["check", "build", "trial", "update", "runtime", "use-image"])
+    parser.add_argument("commit", nargs="?", metavar="REV_OR_IMAGE", help="full commit for trial/update, local image tag for use-image")
     args = parser.parse_args()
-    if bool(args.commit) != (args.command in ("trial", "update")):
-        parser.error("supply a commit only for trial or update")
+    if bool(args.commit) != (args.command in ("trial", "update", "use-image")):
+        parser.error("trial/update need a commit and use-image needs an image tag")
     old = json.loads(LOCK.read_text())
     current = revision(old["commit"])
     check_link(current)
@@ -216,7 +256,10 @@ def main():
         print("Up to date" if head == current else BASE + "/compare/" + current + "..." + head)
         return
     models = json.loads((ROOT / "models.lock.json").read_text())
-    if args.command == "build":
+    if args.command == "use-image":
+        use_image(args.commit, current, models)
+        return
+    if args.command in ("build", "runtime"):
         lock, files = snapshot(current, models)
         if lock != old:
             raise ValueError("upstream checksum mismatch; refusing build")
@@ -225,7 +268,7 @@ def main():
         if rev == current or rev[:12] == current[:12]:
             raise ValueError("choose a different revision with a distinct image tag")
         lock, files = candidate(old, rev, models)
-    build(lock, files, models)
+    build(lock, files, models, args.command == "runtime")
     if args.command in ("trial", "update"):
         # Run the exact launcher against a temporary lock; keep the active pin intact.
         with TemporaryDirectory() as temp:
