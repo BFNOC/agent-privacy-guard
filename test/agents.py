@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy2(BUILD / ".cache" / ("image-" + rev), app / ".cache")
     if (BUILD / ".cache/models").is_dir():
         (app / ".cache/models").symlink_to(BUILD / ".cache/models")
-    for path in ("adapters", "plugins/claude-code"):
+    for path in ("adapters", "plugins/claude-code", "plugins/claude-native"):
         shutil.copytree(ROOT / path, app / path)
     words = home / ".config/claude-text-guard/words.txt"
     words.parent.mkdir(parents=True)
@@ -34,7 +34,18 @@ import json, os, sys
 from pathlib import Path
 client = Path(sys.argv[0]).name
 flags = sys.argv[1:]
+if client == "claude" and flags == ["--version"]:
+    print(os.getenv("TEST_VERSION", "2.1.354"))
+    sys.exit(0)
+if client == "claude" and flags[:2] == ["plugin", "validate"]:
+    assert Path(flags[2], ".claude-plugin/plugin.json").is_file()
+    sys.exit(1 if os.getenv("INVALID_MOD") else 0)
 Path("called").write_text(client)
+if client == "claude" and flags.count("--plugin-dir") == 2:
+    assert Path(flags[-1], "hooks/register.js").is_file()
+    assert os.environ["APG_REQUIRE_WORDS"] == "1"
+    print("native")
+    sys.exit(0)
 if client == "grok":
     assert flags[0] == "--prompt-file" and flags[1].startswith("/proc/self/fd/")
     data = Path(flags[1]).read_text()
@@ -99,6 +110,40 @@ else:
         for name in ("codex", "grok", "agy"):
             run(name, "--native", ok=False)
         print("PASS six adapters, local preview, response masking, unsupported modes and CLI errors")
+        assert b"native" in run("claude", "--native", data=b"", launch=True)
+        run("claude", "--native", ok=False, INVALID_MOD="1")
+        run("claude", "--native", ok=False, TEST_VERSION="2.1.200")
+        settings = home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text('{"disableAllHooks":true}')
+        run("claude", "--native", ok=False)
+        settings.unlink()
+        native = app / "plugins/claude-native"
+        module = native / "hooks/register.js"
+        module.rename(home / "paused")
+        run("claude", "--native", ok=False)
+        (home / "paused").rename(module)
+        print("PASS native launch stops on rejected or missing plugin, old CLI and disabled hooks")
+        env = dict(os.environ, HOME=str(home))
+        def bridge(obj, ok=True):
+            proc = subprocess.run([sys.executable, "-IB", native / "filter.py"], env=env, cwd=home,
+                                  input=json.dumps(obj).encode(), capture_output=True, timeout=40)
+            assert (proc.returncode == 0) == ok
+            assert b"example.test" not in proc.stdout + proc.stderr and b"private-value" not in proc.stdout
+            if ok:
+                return json.loads(proc.stdout)
+            assert not proc.stdout
+        words.write_text("测试词甲\n测试词\nabc-portal\n")
+        raw = "🚲 测试词甲 和 测试词甲，测试词 ABC-portal user@example.test password=private-value"
+        result = bridge({"texts":[raw]})
+        filtered, offsets = result["rows"][0]
+        assert len(offsets)==3 and "测试词" not in filtered and "ABC-portal" not in filtered
+        assert "【邮箱】" in filtered and "【凭据】" in filtered
+        assert [raw[i:i+n] for tag,i,n in offsets] == ["测试词甲","测试词","ABC-portal"]
+        assert filtered.count(offsets[0][0]) == 2
+        bridge({"texts":["a"*65537]}, ok=False)
+        bridge({"texts":["x"],"dictionary":"changed"}, ok=False)
+        print("PASS native dictionary offsets, overlap, one-way credentials and limit checks")
         words.unlink()
         words.symlink_to(home / "missing")
         run("claude", ok=False)
@@ -106,6 +151,7 @@ else:
         (app / ".cache" / ("image-" + rev)).rename(app / "missing-image")
         try:
             run("codex", ok=False)
+            run("claude", "--native", ok=False)
         finally:
             (app / "missing-image").rename(app / ".cache" / ("image-" + rev))
         print("PASS broken dictionary and missing filter prevent dispatch")

@@ -1,5 +1,7 @@
 # Claude Text Guard
 
+本页介绍独立的 Python 规则插件。要在原生界面自动替换输入并在本机显示原词，请使用完整项目的 [Claude Code 原生模式](../../README.zh-CN.md#claude-code-原生界面)。
+
 这是一个可单独加载的本地试用版，适合 Linux、Python 3.10 或更新版本和支持插件的 Claude Code。只用 Python 标准库。插件不改全局设置，不接管登录，也不自行访问网络。进入 chat 或启动 Claude Code 后，Claude Code 仍按已有设置正常请求模型。需要有效的账号访问权限。
 
 ## 离线预览

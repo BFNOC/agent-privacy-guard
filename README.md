@@ -93,6 +93,7 @@ After setup, try a local preview first. It needs the filter and the full source 
 ./privacy agent claude --preview < test/prompt.txt
 ./privacy agent claude
 ./privacy agent claude --mask-output
+./privacy agent claude --native
 ./privacy agent pi --native
 ```
 
@@ -100,7 +101,7 @@ Claude Code is the primary integration. In a terminal, send one line per turn an
 
 | Client | Default text mode | `--native` and selected tool results |
 |---|---|---|
-| `claude` | Prefilter before Claude Code starts. Resume the same session in interactive text mode | [Plugin](plugins/claude-code/README.md) blocks rule matches in the native UI. Both modes handle some Read, Bash and Grep results |
+| `claude` | Prefilter before Claude Code starts. Resume the same session in interactive text mode | Rewrite typed prompts and restore dictionary labels in the native reply display. Both modes handle some Read, Bash and Grep results |
 | `codex` | One ephemeral exec in a trusted project | No native support in this launcher |
 | `pi` | Print mode with a temporary extension | Extension rewrites prompts and selected text tool results |
 | `opencode` | Standalone run with a temporary plugin, session archived locally | Plugin rewrites prompts and selected text tool results. Requires a compatible 2.x client and unset `OPENCODE_CONFIG_CONTENT` |
@@ -112,6 +113,16 @@ Text mode passes a maximum of 64 KiB through local rules and the offline model. 
 Native mode skips the outer filter. The raw input can reach local history and other plugins before a hook runs. Extension failures, attachments, tool arguments, project files, metadata and automatic context can escape filtering. Review a sanitized working copy and mask images separately. The [standalone Claude plugin](plugins/claude-code/README.md) also works without Docker using only Python rules.
 
 For this release, local loopback tests used Claude Code 2.1.354, Codex 0.180.0, Pi 1.8.0 and OpenCode 2.6.7. Synthetic signed-in prompts checked text input and displayed replies on agy 1.6.4 and Grok Build 1.0.116. CI uses CLI stand-ins with the real offline filter. Recheck after updating your client.
+
+### Claude Code native UI
+
+Create `~/.config/claude-text-guard/words.txt` outside the workspace with mode `600`. Add one name per line, such as the fictional `CitrusTower`. Run `./privacy agent claude --native`, then type `/privacy`. Look for `APG ready · dictionary loaded`. Exit if the command is missing or the check fails. Try fictional data first.
+
+For `I am CitrusTower`, the [Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) submits text like `I am {{TEMP_abcdefghijklmnop}}`. The same spelling reuses its alias in this session. When the assistant echoes that alias, the local reply display can show the name. The in-memory mapping is lost on restart, including when resuming history. Tool arguments, file writes and stored messages get no restoration. Replies containing links or markup may retain aliases.
+
+- Startup checks Claude Code (2.1.354 or later), both plugins and the local filter. Without a dictionary only the rules and model apply. If the dictionary becomes unavailable, normal submissions stop. Restart after changes. Each scan is limited to 64 KiB.
+- Use plain names in the dictionary. Detected credentials and email addresses receive one-way masks. Attachments on the submit event are refused. Selected tool results are filtered and some initial context gets a rules-only pass. `--preview` uses the separate text mode with different placeholders.
+- `node test/native.mjs` checks event handling. `./test/claude-native` uses the installed standalone Linux Claude binary, synthetic data and a loopback server in a network-disabled container. Cache `python:3.11-slim` first. This exercises two turns, the display, an observer hook, dictionary loss, Read and Bash. It does not test a live account or third-party memory plugins.
 
 ## Build, test and sync
 

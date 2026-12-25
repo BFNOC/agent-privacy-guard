@@ -87,6 +87,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 ./privacy agent claude --preview < test/prompt.txt
 ./privacy agent claude
 ./privacy agent claude --mask-output
+./privacy agent claude --native
 ./privacy agent pi --native
 ```
 
@@ -94,7 +95,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 
 | 客户端 | 默认文字模式 | `--native` 和部分工具结果 |
 |---|---|---|
-| `claude` | 启动前先替换。交互式文字模式保持同一个会话 | [插件](plugins/claude-code/README.md)在原生界面拦截规则命中项。两种模式均尝试处理 Read、Bash 和 Grep 的部分结果 |
+| `claude` | 启动前先替换。交互式文字模式保持同一个会话 | 原生界面改写普通文字提示，回复中可在本机还原词表专名。两种模式均尝试处理 Read、Bash 和 Grep 的部分结果 |
 | `codex` | 在受信任项目中单次运行临时 exec | 本入口没有原生模式 |
 | `pi` | 单次运行并加载临时扩展 | 扩展改写提示词及部分工具返回的文字 |
 | `opencode` | 单独运行并临时加载插件，会话会在本地归档 | 插件改写提示词及部分工具返回的文字。需兼容的 2.x 客户端，且未设置 `OPENCODE_CONFIG_CONTENT` |
@@ -106,6 +107,16 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 原生模式只靠扩展处理部分事件，原文可能先进入本地历史和其他插件。扩展未加载、工具参数、附件、路径、项目文件和自动上下文都可能漏过。建议使用已脱敏的工作副本，图片另行打码并复核。[独立 Claude 插件](plugins/claude-code/README.md)也可脱离 Docker 单独使用 Python 规则。
 
 本版用断网回环模拟服务测试了 Claude Code 2.1.354、Codex 0.180.0、Pi 1.8.0 和 OpenCode 2.6.7。agy 1.6.4 和 Grok Build 1.0.116 用虚构内容做了登录后的文字输入和回复显示测试。自动测试 `python3 -I test/agents.py` 使用真实过滤器和模拟客户端。客户端升级后建议复测。
+
+### Claude Code 原生界面
+
+在工作区外创建私有词表 `~/.config/claude-text-guard/words.txt`，权限建议为 `600`。每行写一个专名，如虚构的「青柠松塔」。运行 `./privacy agent claude --native`，进入原生界面后先输入 `/privacy`。确认显示 `APG ready · dictionary loaded`。如果没有此命令、显示不可用或未加载词表，请先退出检查。首次使用请用虚构数据。
+
+输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。同一会话里相同写法复用占位符。助手照抄占位符时，本机普通回复显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
+
+- 启动时检查 Claude Code 版本（2.1.354 起）、两个插件和本机过滤器。无词表时仅按规则和模型检测。词表在使用中失效会阻止后续普通提交，修改词表请重启。单次扫描上限为 64 KiB。
+- 只把普通专名加入词表。识别出的凭据、邮箱等单向遮盖。提交事件中的附件会被拒绝。部分工具返回的文字也会过滤，部分初始上下文仅用规则。`--preview` 使用外部文字模式，显示的占位符格式会不同。
+- `node test/native.mjs` 测试事件处理。`./test/claude-native` 在断网容器中使用真实 Linux Claude Code、虚构词表和回环服务，需预先准备 `python:3.11-slim` 镜像。它检查两轮请求、屏幕显示、模拟记录钩子、词表失效及 Read、Bash 回传。实际登录和第三方记忆插件需另行核验。
 
 ## 同步 Magpie
 

@@ -65,12 +65,54 @@ def setup(agent, plugin, preview):
     return cmd, env
 
 
+def claude_mod(plugin, env):
+    """Validate the installed CLI, module registration and local model before opening the TUI."""
+    mod = plugin.parent / "claude-native"
+    for name in ("filter.py", "hooks/register.js", "hooks/hooks.json", ".claude-plugin/plugin.json"):
+        if not (mod / name).is_file():
+            raise SystemExit("Incomplete Claude Code Mod. Use text mode.")
+    def check(command, timeout=15):
+        try:
+            return subprocess.run(command, stdin=subprocess.DEVNULL, env=env, timeout=timeout,
+                                  capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.SubprocessError):
+            raise SystemExit("Native preflight failed. Check Claude Code, plugin validation, Docker and dictionary.")
+
+    config = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for settings in (config / "settings.json", Path.cwd() / ".claude/settings.json",
+                     Path.cwd() / ".claude/settings.local.json"):
+        if settings.is_file():
+            try:
+                disabled = json.loads(settings.read_text(encoding="utf-8-sig")).get("disableAllHooks")
+            except (AttributeError, ValueError):
+                raise SystemExit("Could not verify hook settings. Check settings.json before using native mode.")
+            if disabled:
+                raise SystemExit("Hooks are disabled. Native privacy mode requires active plugins.")
+
+    version = re.search(r"(\d+)\.(\d+)\.(\d+)", check(["claude", "--version"]))
+    if not version or tuple(map(int, version.groups())) < (2, 1, 354):
+        raise SystemExit("Use Claude Code 2.1.354+ or text mode.")
+    for target in (plugin, mod):
+        check(["claude", "plugin", "validate", str(target)])
+    mode = check([sys.executable, "-IB", str(mod / "filter.py"), "--check"], 24).strip()
+    if mode not in ("words", "rules"):
+        raise SystemExit("Filter preflight failed.")
+    if mode == "words":
+        env["APG_REQUIRE_WORDS"] = "1"
+    else:
+        print("No private dictionary. Configure ~/.config/claude-text-guard/words.txt for names.", file=sys.stderr)
+    print("Check /privacy in the TUI before entering private text. Only selected events are filtered.", file=sys.stderr)
+    return ["--plugin-dir", str(mod)]
+
+
 def native(agent, plugin=PLUGIN, preview=HERE):
     if agent not in ("claude", "pi", "opencode"):
         raise SystemExit("Native integration unavailable. Use the default text mode.")
     cmd, env = setup(agent, plugin, preview)
     if agent == "opencode":
         cmd.append("--standalone")
+    if agent == "claude":
+        cmd += claude_mod(plugin, env)
     print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
     os.execvpe(cmd[0], cmd, env)
 

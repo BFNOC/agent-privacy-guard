@@ -48,7 +48,7 @@ class Masker:
         self.rules = BUILTINS + terms(path) + PERSONAL
         self.cache = {}
 
-    def mask(self, text):
+    def mask(self, text, *, substitute=None):
         for label, pattern in self.rules:
             def replace(match):
                 values = self.cache.setdefault(label, {})
@@ -58,6 +58,8 @@ class Masker:
                     start = INTRO.match(value)
                     if start and start.end() < len(value) - 2:
                         prefix, value = start.group(), value[start.end():]
+                if substitute is not None:
+                    return prefix + substitute(label, value)
                 index = values.setdefault(value, len(values) + 1)
                 return f"{prefix}【{label}{index}】"
             text = pattern.sub(replace, text)

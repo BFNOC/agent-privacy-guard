@@ -1,5 +1,6 @@
 {
-  "name": "claude-text-guard",
-  "version": "0.1.0",
+  "name": "apg-text-guard",
+  "version": "0.2.0",
+  "author": {"name": "BFNOC"},
   "description": "Block matching prompts and mask selected text tool results locally."
 }

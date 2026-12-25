@@ -1,0 +1,6 @@
+{
+  "name": "agent-privacy-guard",
+  "version": "0.2.0",
+  "author": {"name": "BFNOC"},
+  "description": "Filter text before submission and restore private dictionary labels in the local reply display."
+}

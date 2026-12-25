@@ -1,0 +1,36 @@
+#!/bin/bash
+# Test the real CLI in a disposable network namespace without accounts or a host home.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+root="$(cd .. && pwd)"
+bin="$(readlink -f "$(command -v claude)")"
+tmp="$(mktemp -d)"
+cleanup() {
+    if test -x "$tmp/privacy"; then "$tmp/privacy" stop >/dev/null || :; fi
+    python3 -IB -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$tmp"
+}
+trap cleanup EXIT
+mkdir -p "$tmp"/{.cache,adapters,plugins}
+cp "$root"/{privacy,magpie.lock.json} "$tmp/"
+cp "$root"/.cache/image-* "$tmp/.cache/"
+(
+    cd "$root"
+    cp --parents plugins/claude-{code,native}/{.claude-plugin/plugin.json,hooks/hooks.json} \
+        plugins/claude-code/{guard.py,tests/loopback.py} \
+        plugins/claude-native/{filter.py,hooks/register.js} "$tmp/"
+)
+cp "$root/adapters/agents.py" "$tmp/adapters/"
+if test -d "$root/.cache/models"; then ln -s "$root/.cache/models" "$tmp/.cache/models"; fi
+"$tmp/privacy" text --no-words <<< sample >/dev/null
+ipc=$(python3 -IB -c 'import runpy, sys; print(runpy.run_path(sys.argv[1])["Service"](None).ipc)' "$tmp/privacy")
+exercise() {
+    docker --host=unix:///var/run/docker.sock run --rm --network none --pull never \
+        --log-driver none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --tmpfs /tmp:rw,exec,mode=1777 --user "$(id -u):$(id -g)" -w /tmp \
+        -e HOME=/tmp/home -e TERM=xterm-256color -e DISABLE_AUTOUPDATER=1 \
+        -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e PYTHONDONTWRITEBYTECODE=1 \
+        -v "$bin:/usr/local/bin/claude:ro" -v "$tmp:/app:ro" \
+        -v "$ipc:/ipc:ro" -v "$PWD/native.py:/test.py:ro" python:3.11-slim python3 -IB /test.py "$@"
+}
+exercise
