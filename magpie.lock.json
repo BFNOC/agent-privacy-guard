@@ -1,5 +1,5 @@
 {
-  "commit": "e62b2d9dd838bda38927d2e030ebed37edb1eb29",
+  "commit": "1107b5fb772496c8df4d051cd8d91faa2d783644",
   "notices": {
     "LICENSE": "79d2c8444715d4bc453ec4f8a0aaf2051a4c1ee5ac08f5bd2e5848aef87c7572",
     "THIRD_PARTY_NOTICES": "d481e1e2d3b7a56d5ee85f1327775de9b3758c726a4f0a229e0fb7330414a15f"
@@ -60,7 +60,7 @@
     "internal/redact/har.go": "c66e5234ccbe96c7911fdfa68ced22ce35bbda13e1da829ff3d5bb214375743b",
     "internal/redact/ids.go": "3dd23fec6e14fdd05cd1003fff9968622e3e2fa75da3c013e6d5f262e0478a97",
     "internal/redact/images.go": "4bdd415508398f1ae66f4428cfe212c1198fc3e0ce942468ca228405d549e50e",
-    "internal/redact/json.go": "815467e0b86855422a25f0c9e947114fc9f57b159e4a45d57f4480f3cada858f",
+    "internal/redact/json.go": "12d26e7a6a2b3594c9b181e18ee99cd1395f20f8296ac1976c724d7e9ec37961",
     "internal/redact/keystate.go": "010a26fc63796314a6e3cf4a1926537120c3eaf901b2f2b7508db1ee8554f82b",
     "internal/redact/known.go": "8d7dac1aa6fa5187af957fc54722aa7e3151e7413f5de7970c09a3aa66c7acd6",
     "internal/redact/linkkey.go": "9d00107d912e86017b4ba1f4f0efa922e063f41e8bfa557660f8225814067dd3",
@@ -76,7 +76,7 @@
     "internal/redact/plain.go": "03a4b32c6429038ce9e268e165cb593f2a07d6626f78090251db1ba9c09b4713",
     "internal/redact/plain_event.go": "87f4e90b55b3f86c003077f80df7a0a7ccaff25b76bb444b8d6bf68f92e6807c",
     "internal/redact/putback.go": "fbd451570d71ba0896650b163fab46e45575d4950f3096ebeb81fbf51ab0bf02",
-    "internal/redact/redact.go": "47680a3ad0110a64011194eb33c91f9a488ee719175749efaa5ad6c8349b01a9",
+    "internal/redact/redact.go": "473695d54e628c075d48fc48196d90ce1b8688ba197aff1121d4a68f50c601dd",
     "internal/redact/rulememo.go": "f51eb339af378f786a279f51bbc8a43beba47974f16f4ca4e09fa596caaef122",
     "internal/redact/rules.go": "c253a844b91c2e27789cb3f88cba5bdf356ca439a766aeeffe5ac1cc2497a660",
     "internal/redact/scrub.go": "5e646777491b47ffeb8ef96b18e5b09179a36a08389a51d0caa150f37f5846e7",
@@ -84,8 +84,9 @@
     "internal/redact/shape.go": "063d578e8df04c7e358057d3c095c2c6156aae8f35552e535bce597c3cb755aa",
     "internal/redact/shapetree.go": "02766ff9c1929fd3b3104002a13b9b0e8c341e9234ea320fe46a0cab084501f1",
     "internal/redact/thingname.go": "317aca0a9b614b7fcd3e376ab413caf59d48833a59d4590cf8a8ee147c5eb3d6",
+    "internal/redact/urls.go": "9c68a4f5cd392788e9cd253f332cf6f665690117c94c363779ddf80cb0ea3f8d",
     "internal/redact/uscc.go": "1142d0db033a29da5a18cb7c60940a5f0bb8671a4e1734808d9358189705c661",
-    "internal/redact/writer.go": "177458728b4aaa623f00d6b79b63d0e1a7392452b473aaf7716b8515aaf3b906",
+    "internal/redact/writer.go": "9fc5c4dfefac44d72530794b929f2ce44f99b0b0ea2556573f3ce446c8e1b842",
     "internal/redact/yamlanchor.go": "4e2e9788ffaa1fc43f53e6346e6dfaa14f114ba71a25b33528bbb65744d910c6",
     "internal/redact/zhdict.txt": "5fad3ec7c0712870da85c71db3ed621df6fec83e49db06a74cf5123d274643c5",
     "internal/redact/zhname.go": "56e609c838a9bb6731dfc2235e13bfc13aa82b98e821ead754d7e6c08a74e431",
