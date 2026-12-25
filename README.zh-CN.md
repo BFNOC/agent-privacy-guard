@@ -2,7 +2,7 @@
 
 [English](README.md) · [下载源码](https://github.com/BFNOC/agent-privacy-guard/releases) · [第三方声明](THIRD_PARTY_NOTICES)
 
-在本机替换敏感文字，或将截图另存为打码后的 PNG，再把检查过的副本交给 Agent。适合无桌面的 Linux 开发机。每次过滤启动一个断网容器，处理完成后退出。无需 GPU、模型 API Key、代理或长期运行的服务。
+在本机替换敏感文字，或将截图另存为打码后的 PNG，再把检查过的副本交给 Agent。适合无桌面的 Linux 开发机。默认按需启动断网容器，重复请求复用模型，空闲 15 分钟退出。也可单次运行、保持常驻或显式通过 SSH 共用一台可信服务器。无需 GPU、模型 API Key 或代理。
 
 | 虚构课表 | 打码结果 |
 |---|---|
@@ -26,12 +26,42 @@ cd agent-privacy-guard
 
 - `text` 支持 64 KiB 以内的 UTF-8 文本。结果写入标准输出或用 `-o` 另存。
 - `image` 用 PP-OCRv6 定位文字，遮盖敏感行，重新编码不透明 PNG。`cover` 遮盖所有识别到的文字框。图片仅支持 PNG 和 JPEG，最大 16 MiB、单边 4096 像素、总计 800 万像素。容器上限为 2 个 CPU 和 1536 MiB 内存。
-- 默认读取本机 `~/.config/claude-text-guard/words.txt`。每行一个字面词，忽略空行和以 `#` 开头的注释。可用 `-w` 指定词表或 `--no-words` 忽略词表。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
+- 本地模式默认读取 `~/.config/claude-text-guard/words.txt`。每行一个字面词，忽略空行和以 `#` 开头的注释。可用 `-w` 指定词表或 `--no-words` 忽略词表。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
 - 图片模式下，`--require-all -w 文件` 要求每个词经归一化后在 OCR 结果中至少出现一次。漏掉任何一项都不生成结果。即使通过，也无法保证同一词的所有出现位置都已遮盖。
+
+## 四种运行模式
+
+模式适用于 `text`、`image` 和 `cover`。以下例子只用虚构数据。
+
+| 模式 | 示例 | 适用场景 |
+|---|---|---|
+| `auto` 默认 | `./privacy text -i test/prompt.txt -w test/terms.txt` | 间歇使用。首次请求启动服务，空闲 15 分钟后释放容器，下次自动唤醒。 |
+| `once` | `./privacy text --mode once -i test/prompt.txt -w test/terms.txt` | 单次隔离。独立容器用完退出，不影响共享服务。 |
+| `resident` | `./privacy text --mode resident -i test/prompt.txt -w test/terms.txt` | 高频使用。保持服务运行，直到手动停止、容器退出或重启主机。 |
+| `remote` | `./privacy text --mode remote --ssh guard-box -i test/prompt.txt -w test/terms.txt` | 多台开发机通过 SSH 共用一个可信主机上的服务。 |
+
+同一用户、安装目录和镜像共用一个本地服务。文本和 OCR 模型分别在首次使用时加载。`start` 或 `--mode resident` 会把现有自动服务转为常驻。后续 `auto` 沿用常驻设置。要恢复空闲退出，先 `stop`，再发普通请求。查询状态不会唤醒服务或推迟退出。
+
+```sh
+./privacy start
+./privacy status
+./privacy stop
+./privacy text --idle-timeout 5m --text-workers 2 --image-workers 1 --max-queue 64 -w test/terms.txt -i test/prompt.txt
+```
+
+并发和超时参数在启动时生效。默认同时处理 2 个文本和 1 个图片请求，另有 64 个共享排队名额。队满或排队超过 120 秒时请求失败，不返回原文。图片耗时较长，增加并发可能触及内存上限。手动重建或更换镜像前请先停止服务。使用 `deploy` 切换版本时会停止旧服务，并在兼容版本间保留常驻设置。
+
+共享容器通过用户私有 Unix 套接字通信，不开放 TCP 端口。词表随请求传入，文本占位符只在同一请求内复用。过滤器不写请求日志，进程内存无法保证立即清零。敏感任务可选 `once`。请只在可信主机和账号下运行。
+
+### 多台虚拟机共用一台服务器
+
+1. 在可信 Linux 服务器上执行下方的 `./deploy update` 或 `./deploy enable`。默认按需启动，也可在服务器执行 `~/.local/share/agent-privacy-guard/current/privacy start`。
+2. 客户端只需要本项目的 `privacy` 脚本、Python 3.10+ 和 OpenSSH。先独立核验并保存主机密钥，配置可免交互登录的 SSH 别名，例如 `guard-box`。各虚拟机连接同一服务器账号即可共享服务。
+3. 使用表格中的 `remote` 命令。**服务器能看到原始文本或图片，以及本次选择的整个词表。** `text` 和 `image` 必须明确传入 `-w 文件` 或 `--no-words`，不会自动传输本机默认词表。`cover` 不使用词表。SSH 失败会停止处理。远端只需要现有 SSH 入口，服务管理命令在服务器执行。
 
 ## 直接使用预构建镜像
 
-每次发版都生成不含模型权重的 Linux amd64 镜像。请在对应版本的源码目录中操作。命令会检查镜像上的清单摘要，下载并校验 6 个模型相关文件，随后按本机镜像 ID 启用。
+每次发版都生成不含模型权重的 Linux amd64 镜像。请在对应版本的源码目录中操作。命令会检查通信协议版本和镜像上的清单摘要，下载并校验 6 个模型相关文件，随后按本机镜像 ID 启用。
 
 ```sh
 image=ghcr.io/bfnoc/agent-privacy-guard:latest
@@ -47,7 +77,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 ./magpie use-image "ghcr.io/bfnoc/agent-privacy-guard:$VERSION"
 ```
 
-启动器仅将 6 个模型相关文件只读挂载到容器。使用预构建镜像时请保留 `.cache/models`。执行 `./magpie build` 可切回本地构建的完整镜像。仅构建无权重镜像可用 `./magpie runtime`。
+启动器将 6 个模型相关文件只读挂载到容器。使用预构建镜像时请保留 `.cache/models`。执行 `./magpie build` 可切回本地构建的完整镜像。仅构建无权重镜像可用 `./magpie runtime`。
 
 ## 客户端
 

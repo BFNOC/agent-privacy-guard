@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Releases](https://github.com/BFNOC/agent-privacy-guard/releases) · [Update workflow](.github/workflows/release.yml) · [Third-party notices](THIRD_PARTY_NOTICES)
 
-Redact text or create a blacked-out copy of a screenshot **before** sharing it with a coding agent. Runs on a Linux CPU. Each filter invocation starts one network-disabled Docker container. No model API key, proxy, or persistent service is required for filtering.
+Redact text or create a blacked-out copy of a screenshot **before** sharing it with a coding agent. Runs on a Linux CPU. By default a network-disabled container starts on demand, reuses loaded models and exits after 15 idle minutes. You can also run once, keep the container running or explicitly share a trusted host over SSH. Filtering needs no model API key or proxy.
 
 | Synthetic input | Redacted PNG |
 |---|---|
@@ -31,13 +31,43 @@ Use a **new** output path. The launcher refuses to overwrite files. To keep sens
 | `./privacy cover -i input.png -o layout.png` | Black out all **recognized** text boxes. |
 | `./claude-preview test/terms.txt < test/prompt.txt` | Run the CPU filter and a second local rules pass. No chat request. |
 
-Use a private UTF-8 word list with one literal per line. Blank lines and comments starting with `#` are skipped. The CLI defaults to `~/.config/claude-text-guard/words.txt` if present. Pass `--no-words` to ignore it. Include full names and aliases. The model alone missed a school name in our synthetic example.
+Use a private UTF-8 word list with one literal per line. Blank lines and comments starting with `#` are skipped. Local modes default to `~/.config/claude-text-guard/words.txt` if present. Pass `--no-words` to ignore it. Include full names and aliases. The model alone missed a school name in our synthetic example.
 
 In image mode, `--require-all -w FILE` requires OCR to find **each listed term at least once** after normalization. A missing term stops processing. This cannot prove that every occurrence was covered. Limits are 64 KiB of text, or 16 MiB of PNG/JPEG up to 4096 pixels per side and 8 megapixels total. The launcher sets a 2 CPU and 1536 MiB container limit.
 
+## Four ways to run
+
+Each mode works with `text`, `image` and `cover`. These examples use synthetic input.
+
+| Mode | Example | Lifetime |
+|---|---|---|
+| `auto` (default) | `./privacy text -i test/prompt.txt -w test/terms.txt` | Starts on demand, exits after 15 idle minutes and wakes on the next request. |
+| `once` | `./privacy text --mode once -i test/prompt.txt -w test/terms.txt` | Runs in a separate disposable container, leaving any shared service untouched. |
+| `resident` | `./privacy text --mode resident -i test/prompt.txt -w test/terms.txt` | Stays up until stopped, the container exits or the host reboots. |
+| `remote` | `./privacy text --mode remote --ssh guard-box -i test/prompt.txt -w test/terms.txt` | Connects several clients to the same trusted host over SSH. |
+
+One local service is shared per user, installation directory and image. Text and OCR models load separately on first use. `start` or `--mode resident` promotes an existing service to resident. Subsequent `auto` requests keep it resident. Use `stop` followed by a regular request to restore idle shutdown. Checking status neither starts the service nor resets its timer.
+
+```sh
+./privacy start
+./privacy status
+./privacy stop
+./privacy text --idle-timeout 5m --text-workers 2 --image-workers 1 --max-queue 64 -w test/terms.txt -i test/prompt.txt
+```
+
+Limits take effect at startup. The defaults allow two concurrent text jobs, one image job and 64 additional waiting requests. A full queue or a wait over 120 seconds fails without returning the original. More parallel OCR jobs can exhaust the container's memory. Stop the service before manually rebuilding or changing images. Managed `deploy` switches retire the previous service and carry resident settings across compatible versions.
+
+Shared containers use a private Unix socket with no TCP listener. Each request supplies its own dictionary and gets fresh text placeholders. The filter keeps no request log. Process memory may retain buffers after use. Choose `once` for stronger separation and run only on trusted hosts and accounts.
+
+### Sharing a host over SSH
+
+1. On a trusted Linux server, run `./deploy update` or `./deploy enable` as described below. The server starts on demand. To keep it running, use `~/.local/share/agent-privacy-guard/current/privacy start` on the server.
+2. Clients need only the `privacy` script, Python 3.10+ and OpenSSH. Independently verify and save the host key. Configure an SSH alias such as `guard-box` for noninteractive login. Clients using the same server account share the pool.
+3. Use the `remote` example above. **The trusted server receives the original text or image and the entire selected dictionary.** Both `text` and `image` require explicit `-w FILE` or `--no-words`. Remote mode never selects your default dictionary automatically. `cover` skips the dictionary. SSH errors stop processing. Only SSH needs to be reachable. Run service management commands on the host.
+
 ## Prebuilt image
 
-Each release publishes a Linux amd64 runtime without model weights. Use the matching code checkout. The following commands download the runtime, verify matching lock labels, fetch the six pinned model files locally, and enable the image by its local ID.
+Each release publishes a Linux amd64 runtime without model weights. Use the matching code checkout. The following commands download the runtime, verify the protocol and lock labels, fetch the six pinned model files locally, and enable the image by its local ID.
 
 ```sh
 image=ghcr.io/bfnoc/agent-privacy-guard:latest
@@ -53,7 +83,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 ./magpie use-image "ghcr.io/bfnoc/agent-privacy-guard:$VERSION"
 ```
 
-The launcher mounts only the six model files read-only. Keep `.cache/models` while using the prebuilt image. Run `./magpie build` to return to a locally built image. Use `./magpie runtime` to build just the weight-free runtime.
+The launcher mounts the six model files read-only. Keep `.cache/models` while using the prebuilt image. Run `./magpie build` to return to a locally built image. Use `./magpie runtime` to build just the weight-free runtime.
 
 ## Agent integration
 
@@ -67,6 +97,7 @@ The [Magpie submodule](third_party/magpie) and [lock file](magpie.lock.json) ide
 # Tests also need Pillow installed for python3.
 python3 -I test/test_sync.py
 python3 -I test/check.py
+python3 -I test/service.py
 python3 -I plugins/claude-code/tests/test_guard.py
 
 ./magpie check
