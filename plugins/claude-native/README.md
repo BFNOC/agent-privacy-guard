@@ -24,7 +24,9 @@ The [shared Python rules](../claude-code/README.md#凭据检测) recognize selec
 
 ## When a name stays masked
 
-Only plain dictionary matches of 1–128 characters are eligible for display restoration. Use letters, numbers, spaces, underscores, hyphens or middle dots. All-decimal matches stay masked. A generated label can conflict with a dictionary entry or be masked again by the offline model. If the original label does not survive, the display cannot restore that occurrence.
+Only plain dictionary matches of 1–128 characters are eligible for display restoration. Use letters, numbers, spaces, underscores, hyphens or middle dots. All-decimal matches stay masked. If a generated label conflicts with a dictionary entry or an existing label, the filter retries and can fall back to a one-way mask.
+
+During an offline scan, the helper marks eligible matches with temporary Unicode characters absent from the input. It scans the whole text, including any literal `{{TEMP_…}}` strings supplied by the user. Only surviving markers receive random display labels after the scan. A broader redaction takes priority over display restoration. Duplicate or reordered markers fail the check.
 
 `/clear` resets mappings. Resuming history cannot recover the original display labels. The Mod accepts at most 4096 distinct display aliases per session. Model scans are limited to 64 KiB per batch, and rule-only context scans to 512 KiB. A timeout or a large tool result can stop a turn or withhold content.
 
@@ -32,7 +34,7 @@ The API message view omits parts of the final request. In a local test, directly
 
 ## Regression cases and upstream projects
 
-From the repository root, run `node test/native.mjs` to check event handling. For the integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`.
+From the repository root, run `node test/native.mjs` to check event handling. With the local filter ready, `python3 -I test/agents.py` checks a formerly misclassified label, user-supplied lookalikes and overlapping redactions. For the integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`.
 
 The integration test uses synthetic requests and a loopback server without external networking. It checks multi-turn display, an observer hook, `/clear`, dictionary loss, command arguments, Read, Bash and Grep. It pairs sensitive and clean examples for file mentions, resume and Write. It does not verify hosted services, remote clients or third-party memory plugins.
 

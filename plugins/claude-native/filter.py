@@ -39,33 +39,62 @@ def dictionary():
     return hashlib.sha256(data).hexdigest()
 
 
+def issue_labels(raw, prepared, text, markers, masker):
+    # The filter can remove a marker inside a wider redaction. It must never
+    # invent, duplicate or reorder markers. Check the surviving subsequence.
+    minted = set(markers.values())
+    pending = (c for c in prepared if c in minted)
+    surviving = set()
+    for c in text:
+        if c in minted:
+            if c not in pending:
+                raise ValueError
+            surviving.add(c)
+
+    # A label in the input or model output is never evidence of ownership.
+    reserved = set(TOKEN.findall(raw)) | set(TOKEN.findall(text))
+    replacements = {}
+    spans = []
+    for value, marker in markers.items():
+        if marker not in surviving:
+            continue
+        for _ in range(4):
+            nonce = base64.b32encode(secrets.token_bytes(10)).decode().lower()
+            tag = "{{TEMP_" + nonce + "}}"
+            if tag not in reserved and masker.mask(tag) == tag:
+                reserved.add(tag)
+                replacements[marker] = tag
+                spans.append([tag, raw.index(value), len(value)])
+                break
+        else:
+            replacements[marker] = "【…】"
+    return text.translate(str.maketrans(replacements)), spans
+
+
 def filtered(raw, masker, with_words, model):
     if not raw.strip():
         return [raw, []]
     limit = LIMIT if model else 512 << 10
     if chr(0) in raw or len(raw.encode()) > limit:
         raise ValueError
-    # Offset pairs reference the original Unicode code points in the Mod.
-    # Raw credentials and model-only findings never enter its lookup table.
-    spans = {}
+    # Scan the full context with private-use characters absent from the input.
+    # Random labels can look like credentials, so mint them only after scanning.
+    used = set(re.findall(r"[\ue000-\uf8ff]", raw))
+    available = (chr(i) for i in range(0xE000, 0xF900) if chr(i) not in used)
+    markers = {}
+
     def replace(label, value):
         if label != "私密词" or not LABEL.fullmatch(value) or value.isdecimal():
             marker = "【" + label + "】"
             return marker if masker.mask(marker) == marker else "【…】"
-        if value not in spans:
-            if len(spans) >= 1024:
+        if value not in markers:
+            if len(markers) >= 1024:
                 raise ValueError
-            start = raw.index(value)
-            # Check only labels minted here. Never exempt token-shaped raw input.
-            for _ in range(4):
-                nonce = base64.b32encode(secrets.token_bytes(10)).decode().lower()
-                tag = "{{TEMP_" + nonce + "}}"
-                if tag not in raw and masker.mask(tag) == tag:
-                    spans[value] = [tag, start, len(value)]
-                    break
-            else:
-                return "【…】"
-        return spans[value][0]
+            marker = next(available, None)
+            if marker is None:
+                raise ValueError
+            markers[value] = marker
+        return markers[value]
 
     prepared = masker.mask(raw, substitute=replace)
     opts = ["-w", str(WORD)] if with_words else ["--no-words"]
@@ -74,11 +103,12 @@ def filtered(raw, masker, with_words, model):
         proc = subprocess.run([ROOT / "privacy", "text", *opts], input=prepared.encode(),
                               timeout=18, capture_output=True, check=True)
         text = proc.stdout.decode()
+    spans = []
+    if markers:
+        text, spans = issue_labels(raw, prepared, text, markers, masker)
     if not text.strip() or len(text.encode()) > limit or masker.mask(text) != text:
         raise ValueError
-    present = set(TOKEN.findall(text))
-    # The model can replace a label with a stricter one-way mask.
-    return [text, [entry for entry in spans.values() if entry[0] in present]]
+    return [text, spans]
 
 
 def main():

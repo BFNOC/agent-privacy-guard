@@ -49,10 +49,14 @@ class Handler(BaseHTTPRequestHandler):
             tool = True
             block = {"type": "tool_use", "name": "Grep", "id": "toolu_test",
                      "input": {"pattern": "contact", "path": str(Path("fixture.txt").absolute()), "output_mode": "content"}}
-        if "echo-apg" in messages and not tool:
-            tags = re.findall(r"\{\{TEMP_[a-z2-7]{16}\}\}", messages)
-            if tags:
-                block["text"] = "REPLY_" + tags[-1]
+        if not tool:
+            # Echo the last word of the test prompt only. A missing alias must
+            # never fall back to a different name in the surrounding context.
+            prompts = re.findall(r'(?:echo|second)-apg ([^"\\]+)', messages)
+            if prompts and prompts[-1].strip():
+                tag = prompts[-1].split()[-1]
+                if re.fullmatch(r"\{\{TEMP_[a-z2-7]{16}\}\}", tag):
+                    block["text"] = "REPLY_" + tag
         reason = "tool_use" if tool else "end_turn"
         message = dict(id="msg_" + uuid.uuid4().hex, type="message", role="assistant",
                        model=req["model"], content=[], stop_reason=None, stop_sequence=None,

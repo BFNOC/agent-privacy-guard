@@ -131,7 +131,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 
 在工作区外创建私有词表 `~/.config/claude-text-guard/words.txt`，权限建议为 `600`。每行写一个专名，如虚构的「青柠松塔」。运行 `./privacy agent claude --native`，进入原生界面后先输入 `/privacy`。确认显示 `APG ready · dictionary loaded`。如果没有此命令、显示不可用或未加载预期的词表，请先退出检查。首次使用请用虚构数据。
 
-输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。同一会话里相同写法可以复用占位符。离线模型可能再次遮盖生成的标签，这次命中就无法还原。如果助手原样返回仍然有效的占位符，本机普通回复可显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
+输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。插件在离线扫描完成后生成随机占位符，同一会话里相同写法会复用占位符。如果模型遮盖了包含专名的整段内容，该处会保留遮盖结果。如果助手原样返回仍然有效的占位符，本机普通回复可显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
 
 - 启动时检查 Claude Code 版本（2.1.354 起）、两个插件和本机过滤器。无词表时仅按规则和模型检测。词表在使用中失效会阻止后续普通提交，修改词表请重启。提示和模型扫描上限为 64 KiB。纯规则上下文批次上限为 512 KiB。过滤失败或超时可能阻断本轮。
 - 只把普通专名加入词表。识别出的凭据、邮箱等单向遮盖。提交事件中的附件会被拒绝。部分工具返回的文字也会过滤，部分初始上下文仅用规则。`--preview` 使用外部文字模式，显示的占位符格式会不同。
