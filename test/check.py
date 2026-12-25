@@ -19,7 +19,7 @@ sample = Image.open(io.BytesIO(png)).convert("RGB")
 
 def run(*args, src=b"", ok=True):
     start = time.monotonic()
-    result = subprocess.run([str(launcher), *args], input=src, capture_output=True,
+    result = subprocess.run([str(launcher), "--mode", "once", *args], input=src, capture_output=True,
                             cwd=root, timeout=170)
     assert (result.returncode == 0) == ok, (args, result.returncode, result.stderr[:180])
     if not ok:
