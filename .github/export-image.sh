@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run only after verifying the offline build, in a disposable CI checkout.
 set -euo pipefail
-tag="ghcr.io/bfnoc/agent-privacy-guard:v0.1.${GITHUB_RUN_NUMBER:?}"
+tag="ghcr.io/bfnoc/agent-privacy-guard:${VERSION:?}"
 ./magpie runtime
 docker tag local/agent-privacy-guard:runtime "$tag"
 cid=$(docker create "$tag")

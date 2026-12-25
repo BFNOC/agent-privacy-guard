@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
+      version: ${{ steps.verify.outputs.version }}
       publish: ${{ steps.verify.outputs.publish }}
       pin: ${{ steps.verify.outputs.pin }}
       digest: ${{ steps.verify.outputs.digest }}
@@ -69,12 +70,16 @@ jobs:
             python3 -I test/agents.py
             python3 -I plugins/claude-code/tests/test_guard.py
           fi
+          node test/native.mjs
           echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum magpie.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "version=$(.github/next-version.sh)" >> "$GITHUB_OUTPUT"
           echo "publish=yes" >> "$GITHUB_OUTPUT"
 
       - name: Check and package the weight-free runtime
         if: steps.verify.outputs.publish == 'yes'
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
         run: .github/export-image.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.verify.outputs.publish == 'yes' && github.event_name != 'pull_request'
@@ -106,6 +111,7 @@ jobs:
           path: ${{ runner.temp }}/runtime
       - name: Publish source, image and SHA-256
         env:
+          VERSION: ${{ needs.verify.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -115,7 +121,7 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "chore(magpie): sync upstream to $(jq -r .commit magpie.lock.json)"
           fi
-          tag="v0.1.$GITHUB_RUN_NUMBER"
+          tag="$VERSION"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           git tag "$tag"
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
@@ -125,11 +131,11 @@ jobs:
           cp "$RUNNER_TEMP/runtime/$image" .
           sha256sum "$name.tar.gz" "$image" > SHA256SUMS
           gh release create "$tag" --verify-tag --title "Agent Privacy Guard $tag" \
-            --notes "Source and Linux amd64 container. Magpie $(jq -r .commit magpie.lock.json). Run ./magpie build to fetch verified dependencies and build locally. Model weights are excluded." \
+            --notes "Use ./privacy agent claude --native for the Claude Code Mod. Check /privacy before use. Source and Linux amd64 container. Magpie $(jq -r .commit magpie.lock.json). Run ./magpie build to fetch verified dependencies and build locally. Model weights are excluded." \
             "$name.tar.gz" "$image" SHA256SUMS
 
   registry:
-    needs: release
+    needs: [verify, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -141,11 +147,12 @@ jobs:
           name: runtime
       - name: Push the tested runtime to GitHub Container Registry
         env:
+          VERSION: ${{ needs.verify.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           image=ghcr.io/bfnoc/agent-privacy-guard
-          version="v0.1.$GITHUB_RUN_NUMBER"
+          version="$VERSION"
           docker load -i agent-privacy-guard-linux-amd64.tar.gz
           docker tag "$image:$version" "$image:latest"
           export DOCKER_CONFIG="$RUNNER_TEMP/registry-login"
