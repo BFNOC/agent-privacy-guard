@@ -1,0 +1,252 @@
+#!/usr/bin/env -S python3 -I
+"""Pin, inspect and test upstream changes independently of the installed CLI."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from urllib.request import Request, urlopen
+from zipfile import ZipFile, BadZipFile
+
+ROOT = Path(__file__).resolve().parent
+CACHE = ROOT / ".cache"
+LOCK = ROOT / "magpie.lock.json"
+BASE = "https://github.com/yetone/magpie"
+IMPORT = b"github.com/BFNOC/agent-privacy-guard/internal/"
+PACKAGES = ("lazyre", "pii/guard", "pii/guard/coreml", "pii/guard/levelzero",
+            "ppocr", "redact", "steady")
+EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
+          "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
+NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
+INPUTS = ("go.mod", "go.sum", "main.go", "image.go", "models.lock.json",
+          "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES")
+LICENSES = ("Apache-2.0.txt", "Go-LICENSE", "MPL-2.0.txt", "Magpie-MIT.txt",
+            "MiniLM-MIT.txt", "Unicode-3.0.txt", "jieba-MIT.txt", "stringish-LICENSE",
+            "uax29-LICENSE", "x-net-LICENSE", "x-net-PATENTS", "x-sys-LICENSE", "x-sys-PATENTS")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def revision(value):
+    if not re.fullmatch("[a-f0-9]{40}", value):
+        raise ValueError("use a full lowercase Magpie commit SHA")
+    return value
+
+
+def fetch(url, dest, limit, digest=None):
+    if dest.is_symlink():
+        raise ValueError("refusing a symlink in cache")
+    if dest.is_file() and (not digest or sha(dest.read_bytes()) == digest):
+        return
+    print("Downloading", dest.name, flush=True)
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    for attempt in range(3):
+        request = Request(url, headers={"User-Agent": "Agent-Privacy-Guard-build"})
+        try:
+            with urlopen(request, timeout=90) as response:
+                data = response.read(limit + 1)
+            if len(data) > limit or (digest and (len(data) != limit or sha(data) != digest)):
+                raise ValueError("size or checksum mismatch for " + dest.name)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+    with NamedTemporaryFile(dir=dest.parent, delete=False) as f:
+        f.write(data)
+    os.replace(f.name, dest)
+
+
+def selected(path):
+    parent, _, name = path.rpartition("/")
+    return (path in EXTRAS or
+            (parent in {"internal/" + p for p in PACKAGES}
+             and re.fullmatch(r"[A-Za-z0-9_]+[.](go|s)", name)
+             and not name.endswith("_test.go")))
+
+
+def archive_for(rev):
+    # Prefer the committed submodule tree to working files (which may be edited).
+    archive = CACHE / (rev + ".zip")
+    sub = ROOT / "third_party/magpie"
+    if (sub / ".git").exists() and subprocess.run(
+        ["git", "-C", sub, "cat-file", "-e", rev + "^{commit}"],
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0:
+        CACHE.mkdir(exist_ok=True)
+        with NamedTemporaryFile(dir=CACHE, delete=False) as f:
+            subprocess.run(["git", "-C", sub, "archive", "--format=zip",
+                            "--prefix=magpie-" + rev + "/", rev, "internal/", *NOTICES],
+                           stdout=f, check=True)
+        os.replace(f.name, archive)
+    else:
+        fetch("https://codeload.github.com/yetone/magpie/zip/" + rev, archive, 384 << 20)
+    return archive
+
+
+def check_link(current):
+    if not (ROOT / ".git").exists():  # GitHub source archives have no index.
+        return
+    row = subprocess.check_output(
+        ["git", "-C", ROOT, "ls-files", "-s", "--", "third_party/magpie"],
+        text=True).split()
+    if row[:2] != ["160000", current]:
+        raise ValueError("submodule pin disagrees with magpie.lock.json")
+
+
+def set_pin(lock):
+    if not (ROOT / ".git").exists():
+        raise ValueError("run updates in a Git clone")
+    rev = lock["commit"]
+    with NamedTemporaryFile("w", dir=ROOT, delete=False) as f:
+        f.write(json.dumps(lock, indent=2) + "\n")
+    os.replace(f.name, LOCK)
+    subprocess.run(["git", "-C", ROOT, "update-index", "--add", "--cacheinfo",
+                    "160000," + rev + ",third_party/magpie"], check=True)
+    subprocess.run(["git", "-C", ROOT, "add", "--", "magpie.lock.json"], check=True)
+
+
+def snapshot(commit, models):
+    """Read specific upstream members into memory. Never extract ZIP paths."""
+    rev = revision(commit)
+    archive = archive_for(rev)
+    prefix = "magpie-" + rev + "/"
+    with ZipFile(archive) as z:
+        if z.comment != rev.encode():
+            raise ValueError("unexpected Git archive revision")
+        def read(path):
+            info = z.getinfo(prefix + path)
+            if info.file_size > 8 << 20:
+                raise ValueError("unexpectedly large upstream member")
+            return z.read(info)
+
+        files = {n[len(prefix):]: read(n[len(prefix):]) for n in z.namelist()
+                 if n.startswith(prefix) and selected(n[len(prefix):])}
+        notices = {path: sha(read(path)) for path in NOTICES}
+        if read("LICENSE") != (ROOT / "licenses/Magpie-MIT.txt").read_bytes():
+            raise ValueError("Magpie license changed; review licenses before updating")
+        if not EXTRAS.issubset(files):
+            raise ValueError("upstream embedded data changed layout")
+        # A different model revision requires a separate, explicit lock review.
+        manifest = read("internal/pii/astrlink.go") + read("internal/pii/ocr.go")
+        for m in models:
+            if any(m[field].encode() not in manifest for field in ("sha256", "rev", "path")):
+                raise ValueError("upstream model pins changed; review models.lock.json")
+    lock = dict(commit=rev, notices=notices,
+                files={name: sha(files[name]) for name in sorted(files)})
+    return lock, files
+
+
+def latest():
+    req = Request("https://api.github.com/repos/yetone/magpie/commits/HEAD",
+                  headers={"User-Agent": "Agent-Privacy-Guard-check"})
+    with urlopen(req, timeout=25) as response:
+        return revision(json.load(response)["sha"])
+
+
+def candidate(old, rev, models):
+    print(BASE + "/compare/" + old["commit"] + "..." + rev, flush=True)
+    new, files = snapshot(rev, models)
+    if old["notices"] != new["notices"]:
+        raise ValueError("upstream license or third-party notices changed; manual review required")
+    for name in sorted(old["files"].keys() | new["files"].keys()):
+        if old["files"].get(name) != new["files"].get(name):
+            print("Changed:", name, flush=True)
+            if name in EXTRAS:
+                raise ValueError("embedded data changed; review attribution and model compatibility")
+    return new, files
+
+
+def build(lock, files, models):
+    fingerprint = sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
+                              for f in (*INPUTS, "magpie", *("licenses/" + n for n in LICENSES))))
+    tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint[:12]
+    with TemporaryDirectory() as temp:
+        stage = Path(temp)
+        for name in INPUTS:
+            shutil.copyfile(ROOT / name, stage / name)
+        (stage / "magpie.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
+        (stage / "licenses").mkdir()
+        for name in LICENSES:
+            shutil.copyfile(ROOT / "licenses" / name, stage / "licenses" / name)
+        for name, data in files.items():
+            dst = stage / name
+            dst.parent.mkdir(exist_ok=True, parents=True)
+            if name.endswith(".go"):
+                data = data.replace(b"github.com/yetone/magpie/internal/", IMPORT)
+            dst.write_bytes(data)
+        (stage / "models").mkdir()
+        for m in models:
+            name = m["file"]
+            if not re.fullmatch(r"[a-zA-Z0-9_]+[.][a-z_]+", name):
+                raise ValueError("unsafe model filename")
+            cached = CACHE / "models" / name
+            url = "https://huggingface.co/{repo}/resolve/{rev}/{path}".format(**m)
+            fetch(url, cached, m["size"], m["sha256"])
+            shutil.copyfile(cached, stage / "models" / name)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("DOCKER_", "BUILDKIT_", "BUILDX_"))}
+        env["DOCKER_HOST"] = "unix:///var/run/docker.sock"
+        subprocess.run(["docker", "build", "-t", tag, "."], cwd=stage, env=env, check=True)
+    CACHE.mkdir(exist_ok=True)
+    (CACHE / ("image-" + lock["commit"])).write_text(tag + "\n")
+    print("Built", tag, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["check", "build", "trial", "update"])
+    parser.add_argument("commit", nargs="?", help="full reviewed commit for trial/update")
+    args = parser.parse_args()
+    if bool(args.commit) != (args.command in ("trial", "update")):
+        parser.error("supply a commit only for trial or update")
+    old = json.loads(LOCK.read_text())
+    current = revision(old["commit"])
+    check_link(current)
+    print("Pinned:", current, flush=True)
+    if args.command == "check":
+        head = latest()
+        print("Latest:", head)
+        print("Up to date" if head == current else BASE + "/compare/" + current + "..." + head)
+        return
+    models = json.loads((ROOT / "models.lock.json").read_text())
+    if args.command == "build":
+        lock, files = snapshot(current, models)
+        if lock != old:
+            raise ValueError("upstream checksum mismatch; refusing build")
+    else:
+        rev = revision(args.commit)
+        if rev == current or rev[:12] == current[:12]:
+            raise ValueError("choose a different revision with a distinct image tag")
+        lock, files = candidate(old, rev, models)
+    build(lock, files, models)
+    if args.command in ("trial", "update"):
+        # Run the exact launcher against a temporary lock; keep the active pin intact.
+        with TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            shutil.copy2(ROOT / "privacy", tmp / "privacy")
+            (tmp / ".cache").mkdir()
+            shutil.copy2(CACHE / ("image-" + rev), tmp / ".cache")
+            (tmp / "magpie.lock.json").write_text(json.dumps(lock))
+            subprocess.run([sys.executable, "-I", str(ROOT / "test/check.py"), str(tmp / "privacy")],
+                           cwd=ROOT, check=True)
+            subprocess.run([sys.executable, "-I", str(ROOT / "plugins/claude-code/tests/test_guard.py")],
+                           cwd=ROOT, env={**os.environ, "HOME": temp}, check=True)
+        if args.command == "update":
+            set_pin(lock)
+            print("Staged lock and submodule. Review git diff --cached before committing.")
+        else:
+            print("Trial passed. Active pin unchanged.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, BadZipFile, KeyError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Stopped: {exc}")

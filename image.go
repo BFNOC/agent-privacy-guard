@@ -1,0 +1,186 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/jpeg"
+	"image/png"
+	"os"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/BFNOC/agent-privacy-guard/internal/ppocr"
+	"github.com/BFNOC/agent-privacy-guard/internal/redact"
+)
+
+func load(name string) []byte {
+	b, err := os.ReadFile(modelDir + "/" + name)
+	if err != nil {
+		stop("OCR weights unavailable")
+	}
+	return b
+}
+
+// A hit blackens the complete OCR line/box and a margin. No source metadata
+// or hidden alpha channel is passed through to the re-encoded PNG.
+var labelsInImage = regexp.MustCompile("姓名|教师|老师|班主任|联系人|学校|中学|小学|高中|幼儿园|校区|教育局|学号|住址|地址|电话|手机|邮箱|身份证|[0-9]{6,}|@")
+
+func compact(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		if r >= 0xff01 && r <= 0xff5e {
+			return r - 0xfee0
+		}
+		return r
+	}, s)
+}
+
+type line struct {
+	s   string
+	box image.Rectangle
+}
+
+func lines(r *ppocr.Reader, p *image.RGBA) []line {
+	raw, err := r.Read(p)
+	if err != nil {
+		stop("OCR failed")
+	}
+	var out []line
+	n := 0
+	for _, l := range raw {
+		var s strings.Builder
+		var b image.Rectangle
+		for _, w := range l {
+			if w.Space {
+				s.WriteByte(' ')
+			}
+			s.WriteString(w.Text)
+			b = b.Union(w.Box)
+		}
+		text := strings.TrimSpace(s.String())
+		if text == "" {
+			continue
+		}
+		if b.Empty() {
+			stop("invalid OCR geometry")
+		}
+		n += len(text)
+		if n > maxText || len(out) >= 400 {
+			stop("too much recognized text")
+		}
+		out = append(out, line{text, b})
+	}
+	return out
+}
+
+func hits(ll []line, o redact.Options, requireAll bool) []bool {
+	marked := make([]bool, len(ll))
+	var all strings.Builder
+	ends := make([]int, len(ll))
+	for i, l := range ll {
+		c := compact(l.s)
+		marked[i] = labelsInImage.MatchString(c) || redact.Preview(l.s, o) != l.s || (c != l.s && redact.Preview(c, o) != c)
+		all.WriteString(c)
+		ends[i] = all.Len()
+	}
+	// Also protect dictionary terms split across adjacent recognition boxes.
+	combined := all.String()
+	for _, term := range o.Words {
+		term = compact(term)
+		if requireAll && (term == "" || !strings.Contains(combined, term)) {
+			stop("required term not recognized")
+		}
+		if len(term) == 0 {
+			continue
+		}
+		for start := 0; start < len(combined); {
+			n := strings.Index(combined[start:], term)
+			if n < 0 {
+				break
+			}
+			start += n
+			for i, end := range ends {
+				if end > start {
+					marked[i] = true
+				}
+				if end >= start+len(term) {
+					break
+				}
+			}
+			start++
+		}
+	}
+	return marked
+}
+
+func maskImage(input []byte, o redact.Options, all, requireAll bool) []byte {
+	cfg, typ, err := image.DecodeConfig(bytes.NewReader(input))
+	if err != nil || (typ != "png" && typ != "jpeg") {
+		stop("expected PNG or JPEG")
+	}
+	if cfg.Width < 32 || cfg.Height < 32 || cfg.Width > 4096 || cfg.Height > 4096 || cfg.Width*cfg.Height > 8000000 {
+		stop("unsupported dimensions")
+	}
+	src, _, err := image.Decode(bytes.NewReader(input))
+	if err != nil {
+		stop("invalid image")
+	}
+	p := image.NewRGBA(src.Bounds())
+	draw.Draw(p, p.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(p, p.Bounds(), src, src.Bounds().Min, draw.Over)
+	r, err := ppocr.New(load("det.onnx"), load("rec.onnx"), load("rec.yml"))
+	if err != nil {
+		stop("PP-OCR unavailable")
+	}
+	// Recheck on a copy erasing masked lines to white. Dense rows of black
+	// bars can be detected as a new vertical text region by the recognizer.
+	scan := image.NewRGBA(p.Bounds())
+	copy(scan.Pix, p.Pix)
+	count := 0
+	for pass := 0; pass < 3; pass++ {
+		ll := lines(r, scan)
+		if len(ll) == 0 && pass == 0 {
+			stop("no text recognized")
+		}
+		var m []bool
+		if !all {
+			m = hits(ll, o, requireAll && pass == 0)
+		}
+		var boxes []image.Rectangle
+		for i, l := range ll {
+			if !all && !m[i] {
+				continue
+			}
+			b := l.box
+			padX := max(6, b.Dy()/2)
+			padY := max(3, b.Dy()/6)
+			boxes = append(boxes, image.Rect(b.Min.X-padX, b.Min.Y-padY, b.Max.X+padX, b.Max.Y+padY).Intersect(p.Bounds()))
+		}
+		if len(boxes) == 0 {
+			if count == 0 {
+				stop("no target recognized; review locally or try cover")
+			}
+			var buf bytes.Buffer
+			if png.Encode(&buf, p) != nil {
+				stop("encoding failed")
+			}
+			fmt.Fprintf(os.Stderr, "masked regions=%d; manual inspection required\n", count)
+			return buf.Bytes()
+		}
+		if pass == 2 {
+			stop("text remains after two masking passes")
+		}
+		for _, b := range boxes {
+			draw.Draw(p, b, image.Black, image.Point{}, draw.Src)
+			draw.Draw(scan, b, image.White, image.Point{}, draw.Src)
+		}
+		count += len(boxes)
+	}
+	stop("image review failed")
+	return nil
+}

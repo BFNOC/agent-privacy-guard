@@ -1,0 +1,81 @@
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import guard
+
+
+class GuardTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.file = Path(self.directory.name) / "words.txt"
+        self.masker = guard.Masker(self.file)
+
+    def test_school(self):
+        s = "把星灯市晨风小学的课表发给王老师"
+        self.assertEqual(self.masker.mask(s), "把【学校1】的课表发给【称呼1】")
+        self.assertEqual(self.masker.mask("检查星灯市晨风小学和云桥学校"), "检查【学校1】和【学校2】")
+        self.assertEqual(self.masker.mask("教师姓名：虚构甲"), "【姓名1】")
+
+    def test_ordinary(self):
+        s = "将排课服务中的 timeout 改为 30s，把失败次数记录到日志里。"
+        self.assertEqual(self.masker.mask(s), s)
+
+    def test_patterns(self):
+        for value in ("qa+2@example.test", "+86 138-0000-0000", "99000020000101000X",
+                      "sk-" + "ant-" + "a" * 16, 'password="abc 123"', "token=abcd",
+                      "Bearer qa-token", "-----BEGIN " + "PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----"):
+            result = self.masker.mask(value)
+            self.assertNotIn(value, result)
+            self.assertEqual(self.masker.mask(result), result)
+
+    def test_dictionary(self):
+        self.file.write_text("# synthetic\n晨风\n晨风北校区\nFoo.bar\n")
+        m = guard.Masker(self.file)
+        self.assertEqual(m.mask("晨风北校区 晨风 FOO.BAR FooXbar"), "【私密词1】 【私密词2】 【私密词3】 FooXbar")
+
+    def test_block_without_echo(self):
+        raw = "not-real@example.test"
+        for prompt, attachments in [(raw, []), ("read this", [{"type": "image"}])]:
+            data = guard.hook(dict(hook_event_name="UserPromptSubmit", prompt=prompt, attachments=attachments))
+            self.assertEqual(data["decision"], "block")
+            self.assertTrue(data["hookSpecificOutput"]["suppressOriginalPrompt"])
+            self.assertNotIn(raw, json.dumps(data))
+
+    def test_read_denied(self):
+        for path in ["/tmp/demo.PNG", "/tmp/demo.pdf", str(guard.WORDS)]:
+            result = guard.hook(dict(hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": path}))
+            self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_tools(self):
+        raw = "demo@example.test"
+        for tool, result in (("Read", {"type":"text","file":{"content":raw,"numLines":1}}),
+                             ("Bash", {"stdout":raw, "stderr":raw, "interrupted":False}),
+                             ("Grep", {"content":raw, "numFiles":1})):
+            filtered = guard.hook(dict(hook_event_name="PostToolUse", tool_name=tool, tool_response=result))
+            obj = filtered["hookSpecificOutput"]["updatedToolOutput"]
+            self.assertEqual(set(obj), set(result))
+            self.assertNotIn(raw, json.dumps(obj))
+            self.assertIn("【邮箱1】", str(obj))
+
+    def test_cli_input_only(self):
+        with patch("sys.stdin", io.StringIO("contact user@example.test")), patch("subprocess.run") as run:
+            guard.chat()
+            self.assertNotIn("user@example.test", repr(run.call_args))
+            self.assertEqual(run.call_args.kwargs["input"], "contact 【邮箱1】")
+
+    def test_invalid_rules_stop(self):
+        with patch.object(guard, "terms", side_effect=ValueError), patch("subprocess.run") as run:
+            with self.assertRaises(ValueError):
+                guard.chat()
+            run.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Disposable network namespace with no host home or real credentials.
+set -eu
+cd "$(dirname "$0")/.."
+unset DOCKER_CONTEXT DOCKER_HOST
+export DOCKER_HOST=unix:///var/run/docker.sock
+guard="$(cd plugins/claude-code && pwd)"
+binary=$(readlink -f "$(command -v claude)")
+./privacy text -w test/terms.txt <test/prompt.txt | docker run -i --rm --pull=never \
+    --network none --log-driver none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,exec,mode=1777 --user "$(id -u):$(id -g)" -w /tmp -e HOME=/tmp/mock \
+    -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_AUTOUPDATER=1 \
+    -v "$binary:/usr/local/bin/claude:ro" \
+    -v "$guard/guard.py:/guard/guard.py:ro" \
+    -v "$guard/hooks/hooks.json:/guard/hooks/hooks.json:ro" \
+    -v "$guard/.claude-plugin/plugin.json:/guard/.claude-plugin/plugin.json:ro" \
+    -v "$PWD/test/mock.py:/mock.py:ro" \
+    python:3.11-slim python3 -IB /mock.py

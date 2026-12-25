@@ -1,0 +1,4 @@
+[submodule "magpie"]
+	path = third_party/magpie
+	url = https://github.com/yetone/magpie.git
+	shallow = true

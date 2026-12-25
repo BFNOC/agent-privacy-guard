@@ -1,0 +1,5 @@
+{
+  "name": "claude-text-guard",
+  "version": "0.1.0",
+  "description": "Block matching prompts and mask selected text tool results locally."
+}

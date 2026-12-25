@@ -1,0 +1,15 @@
+**
+!go.mod
+!go.sum
+!main.go
+!image.go
+!internal/
+!internal/**
+!models.lock.json
+!magpie.lock.json
+!models/
+!models/**
+!licenses/
+!licenses/**
+!THIRD_PARTY_NOTICES
+!LICENSE

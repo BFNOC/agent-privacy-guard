@@ -1,0 +1,75 @@
+#!/bin/bash
+# Per-user install. Only switch the symlink once a release passes its tests.
+set -euo pipefail
+umask 077
+root="$HOME/.local/share/agent-privacy-guard"
+units="$HOME/.config/systemd/user"
+here="$(cd -- "$(dirname -- "$0")" && pwd)"
+mkdir -p "$root/releases"
+exec 9>"$root/deploy.lock"
+flock -n 9 || { echo "Deployment already running" >&2; exit 1; }
+
+activate() {
+    local path="$1"
+    test -x "$path/privacy"
+    ln -s "$path" "$root/next.$$"
+    mv -Tf "$root/next.$$" "$root/current"
+    echo "Active release: $path"
+}
+
+update() {
+    local tag dst old
+    tag="$(curl --proto '=https' -fsS --retry 2 --max-time 45 \
+      https://api.github.com/repos/BFNOC/agent-privacy-guard/releases/latest |
+      python3 -I -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    dst="$root/releases/$tag"
+    old="$(readlink "$root/current" || true)"
+    if [[ "$old" == "$dst" || "$old" == "$dst"-* ]]; then
+        echo "Current release: $tag"
+        return
+    fi
+    stage="$(mktemp -d "$root/releases/.staging.XXXXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
+    # No local project, credentials, or real dictionaries are copied.
+    GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 --branch "$tag" --single-branch \
+      https://github.com/BFNOC/agent-privacy-guard.git "$stage"
+    (
+      cd "$stage"
+      ./magpie build
+      python3 -I test/test_sync.py
+      python3 -I test/check.py
+      HOME="$stage/.cache" python3 -I plugins/claude-code/tests/test_guard.py
+      # The runtime needs only the image tag, not the model downloads.
+      rm -f -- .cache/*.zip
+      rm -rf -- .cache/models
+    )
+    if [[ -d "$dst" ]]; then
+        # Preserve older release directories, including any local changes.
+        dst="$root/releases/$tag-$(date +%s)"
+    fi
+    mv -T "$stage" "$dst"
+    trap - EXIT
+    if [[ -n "$old" ]]; then
+        ln -s "$old" "$root/previous.$$"
+        mv -Tf "$root/previous.$$" "$root/previous"
+    fi
+    activate "$dst"
+}
+
+case "${1:-}" in
+    update) update ;;
+    enable)
+        update
+        mkdir -p "$units"
+        install -m 600 "$here"/systemd/agent-privacy-guard.{timer,service} "$units/"
+        systemctl --user daemon-reload
+        systemctl --user enable --now agent-privacy-guard.timer ;;
+    disable) systemctl --user disable --now agent-privacy-guard.timer ;;
+    rollback)
+        previous="$(readlink "$root/previous")"
+        "$previous/privacy" text --no-words <<< "rollback check" >/dev/null
+        activate "$previous"
+        echo "Disable the timer to stay on this release." ;;
+    *) echo "Usage: ./deploy {update|enable|disable|rollback}" >&2; exit 2 ;;
+esac

@@ -1,0 +1,39 @@
+Agent Privacy Guard is an independent project derived in part from Magpie.
+It is unaffiliated with Magpie, Anthropic, or the model publishers.
+
+Magpie by yetone (MIT)
+https://github.com/yetone/magpie
+See licenses/Magpie-MIT.txt. The commit and SHA-256 of each selected file
+are in magpie.lock.json. Builds use internal/{lazyre,pii/guard,ppocr,redact,steady}.
+Import paths are rewritten locally for this Go module. No Magpie gateway,
+desktop client, or upstream user state is included.
+The embedded Chinese word list internal/redact/zhdict.txt contains a subset
+of jieba v0.42.1. Copyright (c) 2013 Sun Junyi, MIT. See licenses/jieba-MIT.txt.
+https://github.com/fxsjy/jieba/tree/v0.42.1
+The embedded English word list matches BIP-39 (MIT), by Marek Palatinus,
+Pavol Rusnak, Aaron Voisine and Sean Bowe.
+https://github.com/bitcoin/bips/tree/79c931ea252c154f3afee2e2ca2c174f329e97cc/bip-0039
+
+Runtime and Go modules
+Go and golang.org/x/{net,sys} (BSD-3-Clause). See licenses/Go-LICENSE,
+licenses/x-net-LICENSE, licenses/x-sys-LICENSE and the PATENTS files.
+github.com/clipperhouse/{stringish,uax29/v2} (MIT). See the respective
+LICENSE files in licenses/ and Unicode-3.0.txt for Unicode data.
+Public Suffix List data used in x/net/publicsuffix is available under
+MPL 2.0 at the following revision. See licenses/MPL-2.0.txt.
+https://github.com/publicsuffix/list/blob/d6c92f1bbb7433e5db7b8405c25d4035fb8ff376/public_suffix_list.dat
+
+Model files are separately downloaded at build time. See models.lock.json
+for revisions, sizes and checksums. Weights are unmodified. Apache License
+2.0 is reproduced in licenses/Apache-2.0.txt.
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx
+https://huggingface.co/QuantumNous/astrlink-guard
+AstrLink Guard uses Microsoft Multilingual MiniLM (licenses/MiniLM-MIT.txt).
+Its authors credit modified data from NVIDIA Nemotron-PII (CC BY 4.0),
+google/eng-practices (CC BY 3.0) and Django (BSD-3-Clause).
+https://creativecommons.org/licenses/by/4.0/
+https://creativecommons.org/licenses/by/3.0/
+https://huggingface.co/QuantumNous/astrlink-guard/blob/7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4/README.md#license
+https://huggingface.co/QuantumNous/astrlink-guard/tree/7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4/licenses
+Review the model publishers' notices before redistributing a built image.

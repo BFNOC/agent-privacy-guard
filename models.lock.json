@@ -1,0 +1,50 @@
+[
+  {
+    "repo": "QuantumNous/astrlink-guard",
+    "rev": "7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4",
+    "path": "int8/model_int8.onnx",
+    "file": "model_int8.onnx",
+    "size": 330781,
+    "sha256": "0a070d3113615e33ba3b84d6bd486f663a377c04c4b056e7381732179f51832a"
+  },
+  {
+    "repo": "QuantumNous/astrlink-guard",
+    "rev": "7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4",
+    "path": "int8/model_int8.onnx_data",
+    "file": "model_int8.onnx_data",
+    "size": 37124608,
+    "sha256": "0ba34216ceead01e0ae2dfd8e46d52b67e7aee80b04f722d9b758613a91c0067"
+  },
+  {
+    "repo": "QuantumNous/astrlink-guard",
+    "rev": "7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4",
+    "path": "int8/tokenizer.json",
+    "file": "tokenizer.json",
+    "size": 1502881,
+    "sha256": "0cf3b235ef125658015a6c8026a5fe6f28088bf825101a990ec18a10200feef4"
+  },
+  {
+    "repo": "PaddlePaddle/PP-OCRv6_small_det_onnx",
+    "rev": "28fe5895c24fd108c19eb3e8479f4ab385fbfc62",
+    "path": "inference.onnx",
+    "file": "det.onnx",
+    "size": 9880512,
+    "sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+  },
+  {
+    "repo": "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+    "rev": "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
+    "path": "inference.onnx",
+    "file": "rec.onnx",
+    "size": 21159378,
+    "sha256": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
+  },
+  {
+    "repo": "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+    "rev": "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
+    "path": "inference.yml",
+    "file": "rec.yml",
+    "size": 150579,
+    "sha256": "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"
+  }
+]

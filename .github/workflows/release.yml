@@ -1,0 +1,110 @@
+name: Verify, sync and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+    inputs:
+      sync:
+        description: Check Magpie before building
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      publish: ${{ steps.verify.outputs.publish }}
+      pin: ${{ steps.verify.outputs.pin }}
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve the upstream revision
+        id: upstream
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api repos/yetone/magpie/commits/HEAD --jq .sha)
+          [[ $sha =~ ^[a-f0-9]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Build and test synthetic inputs
+        id: verify
+        env:
+          NEW: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          old=$(jq -r .commit magpie.lock.json)
+          if [[ "$NEW" == "$old" && "$GITHUB_EVENT_NAME" == schedule ]]; then
+            echo "Magpie unchanged"
+            exit 0
+          fi
+          python3 -m venv "$RUNNER_TEMP/venv"
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          python3 -m pip install --disable-pip-version-check Pillow==12.1.1
+          python3 -I test/test_sync.py
+          if [[ -n "$NEW" && "$NEW" != "$old" ]]; then
+            cp magpie.lock.json "$RUNNER_TEMP/old.json"
+            ./magpie update "$NEW"
+            if diff -q <(jq -S .files "$RUNNER_TEMP/old.json") <(jq -S .files magpie.lock.json); then
+              echo "No changes in selected packages"
+              exit 0
+            fi
+          else
+            ./magpie build
+            python3 -I test/check.py
+            python3 -I plugins/claude-code/tests/test_guard.py
+          fi
+          echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum magpie.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "publish=yes" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: verify
+    if: github.repository == 'BFNOC/agent-privacy-guard' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.verify.outputs.publish == 'yes'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Independently reconstruct the tested lock
+        env:
+          PIN: ${{ needs.verify.outputs.pin }}
+          EXPECTED: ${{ needs.verify.outputs.digest }}
+        run: python3 -I .github/repin.py
+      - name: Publish source and SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync Magpie to $(jq -r .commit magpie.lock.json)"
+          fi
+          tag="v0.1.$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          git tag "$tag"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"
+          name="agent-privacy-guard-$tag"
+          git archive --prefix="$name/" --format=tar.gz -o "$name.tar.gz" HEAD
+          sha256sum "$name.tar.gz" > SHA256SUMS
+          gh release create "$tag" --verify-tag --title "Agent Privacy Guard $tag" \
+            --notes "Source release. Magpie $(jq -r .commit magpie.lock.json). Run ./magpie build to fetch verified dependencies and build locally. Model weights are excluded." \
+            "$name.tar.gz" SHA256SUMS

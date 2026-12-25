@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for Agent Privacy Guard releases daily
+
+[Timer]
+OnCalendar=*-*-* 05:17:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

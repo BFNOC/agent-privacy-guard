@@ -1,0 +1,98 @@
+#!/usr/bin/env -S python3 -I
+"""Run a single local filter. Never send input to a model service."""
+import argparse
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+
+REVISION = json.loads(Path(__file__).with_name("magpie.lock.json").read_text())["commit"]
+TAG_FILE = Path(__file__).parent / ".cache" / ("image-" + REVISION)
+WORDS = Path.home() / ".config/claude-text-guard/words.txt"
+
+
+def main():
+    p = argparse.ArgumentParser(description="离线预览文字，或将截图另存为打码 PNG。")
+    p.add_argument("mode", choices=["text", "image", "cover"], help="text 文本，image 敏感文字，cover 所有识别到的文字")
+    p.add_argument("-i", "--input", type=Path, help="输入文件。省略则从标准输入读取")
+    p.add_argument("-o", "--output", type=Path, help="仅写入新文件。图片模式须指定新的 PNG 路径")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("-w", "--words", type=Path, help="本机敏感词表，每行一项")
+    group.add_argument("--no-words", action="store_true", help="不用本机词表")
+    p.add_argument("--require-all", action="store_true", help="image 专用。指定词表中的每一项都须在截图 OCR 中出现")
+    args = p.parse_args()
+    if args.require_all and (args.mode!="image" or not args.words):
+        p.error("--require-all 仅适用于 image 且须明确传入 -w")
+    image = args.mode != "text"
+    if image and (not args.output or args.output.suffix.lower() != ".png"):
+        p.error("请用 -o 指定新的 .png 输出文件")
+    if args.output and os.path.lexists(args.output):
+        p.error("输出路径已经存在，拒绝覆盖")
+    if args.mode == "cover" and args.words:
+        p.error("cover 遮盖全部识别文字，无需词表")
+    cmd = ["docker", "--host=unix:///var/run/docker.sock", "run", "-i", "--rm",
+           "--network=none", "--pull=never", "--read-only", "--log-driver=none",
+           "--cap-drop=ALL", "--security-opt=no-new-privileges",
+           "--memory=1536m", "--memory-swap=1536m", "--pids-limit=64",
+           "--cpus=2", "-e", "GOMAXPROCS=2", "-e", "GOMEMLIMIT=1050MiB",
+           "-e", "GOTRACEBACK=none"]
+    opts = []
+    if args.mode != "cover" and not args.no_words:
+        words = args.words or (WORDS if os.path.lexists(WORDS) else None)
+        if words:
+            words = words.resolve(strict=True)
+            if not words.is_file() or words.stat().st_size > 256 * 1024 or "," in str(words):
+                p.error("词表不可用")
+            cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "--mount",
+                    f"type=bind,src={words},dst=/words.txt,readonly"]
+            opts = ["--require-all" if args.require_all else "--words"]
+        else:
+            print("未提供专用词表，校名和地名可能漏检。", file=sys.stderr)
+    if not TAG_FILE.is_file():
+        p.error("Run ./magpie build first.")
+    image_tag = TAG_FILE.read_text().strip()
+    if not re.fullmatch(r"local/agent-privacy-guard:" + re.escape(REVISION[:12]) + "-[0-9a-f]{12}", image_tag):
+        p.error("Invalid image tag. Run ./magpie build again.")
+    cmd += [image_tag, args.mode, *opts]
+    limit = 16 * 1024 * 1024 if image else 64 * 1024
+    if args.input:
+        with args.input.open("rb") as f:
+            data = f.read(limit + 1)
+    else:
+        data = sys.stdin.buffer.read(limit + 1)
+    if not data or len(data) > limit:
+        p.error("内容为空或超出大小限制")
+    env = {k: v for k,v in os.environ.items() if not k.startswith("DOCKER_")}
+    proc = subprocess.run(cmd, input=data, capture_output=True, env=env, timeout=150)
+    if proc.returncode or not proc.stdout:
+        # Known status messages contain no paths, text or model output.
+        status = proc.stderr.splitlines()[:1]
+        safe = {b"offline filter: " + s for s in [
+            b"no text recognized", b"no target recognized; review locally or try cover",
+            b"expected PNG or JPEG", b"unsupported dimensions", b"invalid dictionary",
+            b"required term not recognized", b"expected UTF-8 text", b"model checksum mismatch", b"text remains after two masking passes",
+            b"dictionary item remains in output", b"invalid image", b"too much recognized text"]}
+        if status and status[0] in safe:
+            print(status[0].decode(), file=sys.stderr)
+        print("处理失败，未写入结果。请核对本机镜像、输入和词表。", file=sys.stderr)
+        return 2
+    if image and not proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+        p.error("输出图片格式不正确")
+    if args.output:
+        # Exclusive creation protects the input even if the output is a symlink.
+        with args.output.open("xb") as f:
+            f.write(proc.stdout)
+        print("已另存，请在本机检查是否漏遮。", file=sys.stderr)
+    else:
+        sys.stdout.buffer.write(proc.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.TimeoutExpired):
+        sys.exit("无法读取、运行或保存结果。请核对本机 Docker、文件权限和处理时间。")
