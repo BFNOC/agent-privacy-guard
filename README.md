@@ -121,7 +121,15 @@ Claude Code is the primary integration. In a terminal, send one line per turn an
 | `agy` | One streamed JSON request, final successful response only | No native support in this launcher |
 | `grok` | One in-memory prompt file on Linux | No native support in this launcher |
 
-Text mode accepts up to 64 KiB and applies [Python rules](plugins/claude-code/README.md#凭据检测) before and after the offline model. These include patterns for AWS access key IDs, GitLab personal access tokens, Slack tokens, Stripe live keys and SendGrid API keys. They can miss unfamiliar formats and mask synthetic values. Keep credentials out of prompts and the dictionary.
+Text mode accepts up to 64 KiB of UTF-8. All six adapters pass raw prompts directly to the same local Magpie detector, including AstrLink Guard and the Chinese rule pack. Independent Python credential expressions no longer pre-process or post-process code. Pi and OpenCode reuse only an identical first prefiltered input. Claude rechecks visible history and submissions with rules only. Tool outputs and attachments are separate inputs. Keep credentials out of prompts and the dictionary.
+
+### Chinese privacy rules
+
+The local pack uses Magpie's `ExtraModels` interface. It adds school names, teacher titles, labelled names and Chinese place names to the same span selection as upstream rules. Build tests compare with upstream `Preview` under matching options, ignoring random placeholder suffixes. No gateway is installed.
+
+The [public dataset](THIRD_PARTY_NOTICES) supplies 3,544 names and aliases after processing. It includes 中国, common province and city names, and many full district and county names. Ambiguous names may require context. The list can miss aliases, spelling variants and recent changes. Place names in code literals can match. Use a case-insensitive private dictionary for important names. `--no-words` disables only that dictionary. Magpie exempts some examples such as `demo@example.test`.
+
+The OCR path keeps image-specific label checks and handles private terms split across boxes. Use the separate image command and review the result before attaching it.
 
 Use a regular file for the [private dictionary](#private-dictionary). Agent text mode and Claude native mode reject symbolic links. Filter errors stop submission in text mode.
 
@@ -156,6 +164,8 @@ python3 -I test/test_sync.py
 python3 -I test/check.py
 python3 -I test/service.py
 python3 -I test/agents.py
+python3 -I test/parity.py
+python3 -I test/deploy.py
 python3 -I plugins/claude-code/tests/test_guard.py
 
 ./magpie check
@@ -172,6 +182,10 @@ Trial uses a separate image tag. Update stages the tested lock and Git pointer. 
 ## Releases and deployment
 
 [GitHub Actions](.github/workflows/release.yml) checks the Magpie default branch daily at **19:17 UTC** (03:17 in Singapore). Scheduled and manual upstream checks skip publication when the selected files are unchanged. An upstream tag or release alone does not trigger publication. Changes to the selected packages trigger a build and synthetic tests. An independent job reconstructs the lock, verifies its digest, updates the pointer and publishes a source archive with SHA-256. Pushes to `main` also test and release, including documentation changes. Pull requests only test. Disable the workflow to pause automatic upstream adoption. Tests cannot establish the safety of every upstream change.
+
+Optional tests include `node test/inputs.mjs` (Node 24) and `python3 -IB test/regions.py` (Noto Sans CJK SC and Pillow). The parity test starts an on-demand worker.
+
+To install a local checkout, place the verified source under `~/.local/share/agent-privacy-guard/releases/local-<commit>`, run `./magpie build` and the tests there, then `./deploy activate-local`. Activation rechecks six previews and the native filter. Automatic updates keep the installed release if the candidate lacks Chinese protection or fails the local regression tests. An incompatible first installation fails. Rollback restores the old updater as well.
 
 On a trusted Linux machine with Git, curl, Bash, flock, Docker, Python and Pillow, choose an installation mode.
 

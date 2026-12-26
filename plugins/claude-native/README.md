@@ -6,9 +6,9 @@ Run `./privacy agent claude --native` from the [full project](../../README.md#cl
 
 1. Put fictional names in `~/.config/claude-text-guard/words.txt` outside the workspace. Use a regular UTF-8 file, at most 256 KiB, with **1–4096 entries**. Each nonblank, noncomment line counts, including duplicates. Use `#` for comments. Symbolic links, empty files and comments-only files fail validation.
 2. Run `/privacy` before entering private text. Expect `APG ready · dictionary loaded`. If the command is missing or the check fails, exit. Without a dictionary, only built-in rules and the model apply. Restart after changing the file.
-3. Try `I am CitrusTower` with `CitrusTower` in the dictionary. An ordinary prompt can become `I am {{TEMP_abcdefghijklmnop}}`. The reply can show the original name locally if the assistant echoes the exact label. `./privacy agent claude --preview` uses a different text filter and cannot test display restoration.
+3. Try `I am CitrusTower` with `CitrusTower` in the dictionary. An ordinary prompt can become `I am {{TEMP_abcdefghijklmnop}}`. The reply can show the original name locally if the assistant echoes the exact label. `./privacy agent claude --preview` uses the same detector, with one-way labels, and cannot test display restoration.
 
-The [shared Python rules](../claude-code/README.md#凭据检测) recognize selected formats for AWS access key IDs, GitLab personal access tokens, Slack tokens, Stripe live keys and SendGrid API keys. Detected credentials and email addresses receive one-way masks. Keep them out of the dictionary.
+The full installation uses the local Magpie detector and the Chinese rule pack. Detected credentials and email addresses receive one-way masks. Keep them out of the dictionary.
 
 ## Where text goes
 
@@ -26,7 +26,7 @@ The [shared Python rules](../claude-code/README.md#凭据检测) recognize selec
 
 Only plain dictionary matches of 1–128 characters are eligible for display restoration. Use letters, numbers, spaces, underscores, hyphens or middle dots. All-decimal matches stay masked. If a generated label conflicts with a dictionary entry or an existing label, the filter retries and can fall back to a one-way mask.
 
-During an offline scan, the helper marks eligible matches with temporary Unicode characters absent from the input. It scans the whole text, including any literal `{{TEMP_…}}` strings supplied by the user. Only surviving markers receive random display labels after the scan. A broader redaction takes priority over display restoration. Duplicate or reordered markers fail the check.
+The local engine scans the original text, including user-supplied lookalikes. It returns character offsets for confirmed dictionary hits. Only those hits can receive temporary display labels. A broader redaction takes priority over display restoration. Inconsistent positions or occurrence counts fail the check.
 
 `/clear` resets mappings. Resuming history cannot recover the original display labels. The Mod accepts at most 4096 distinct display aliases per session. Model scans are limited to 64 KiB per batch, and rule-only context scans to 512 KiB. A timeout or a large tool result can stop a turn or withhold content.
 

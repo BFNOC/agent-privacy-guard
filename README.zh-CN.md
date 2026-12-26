@@ -117,7 +117,14 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 | `agy` | 流式 JSON 输入，提取成功的最终回复 | 本入口没有原生模式 |
 | `grok` | Linux 匿名内存文件传入一条消息 | 本入口没有原生模式 |
 
-文字模式接受最多 64 KiB 的输入，在断网模型处理前后各执行一次 [Python 规则](plugins/claude-code/README.md#凭据检测)。这些规则可识别部分 AWS 访问密钥 ID、GitLab 个人访问令牌、Slack 令牌、Stripe 正式环境密钥和 SendGrid API 密钥。格式变化可能导致漏检，虚构值也可能命中。请勿将凭据写入提示或词表。
+文字模式接受最多 64 KiB 的 UTF-8 提示。六个适配器将原文交给同一个本机 Magpie 引擎，使用规则、AstrLink Guard 和下述中文规则包。普通提示做一次模型推理。Pi 和 OpenCode 只复用第一条完全相同的预处理文本，改动后的内容重新检查。Claude 对可见历史及已处理的提交做规则复核。工具结果和附件另行处理。不会再用独立 Python 凭据表达式改写普通源码。请勿将凭据写入提示或词表。
+
+### 中文保护范围
+
+- 本地规则包使用 Magpie 的 `ExtraModels` 接口，命中项与上游规则及模型一起决定遮盖范围。内置中文校名、教师称呼、标注的姓名和中国地区名称。断网构建测试将相同设置下的结果与上游 `Preview` 对比，忽略占位符随机后缀。这个配置增加了中文保护，未运行 Magpie 网关。
+- 公开[行政区划数据](THIRD_PARTY_NOTICES)生成 3,544 个名称和别名，覆盖“中国”、省市常用简称和大部分区县全称。例如“广东”“深圳”“朝阳区”会遮盖，“朝阳升起”和“世界和平”保留。部分歧义简称依赖位置上下文。方言、繁体、拼音、行政变更及拆分文字可能漏检，代码字符串中的真实地名也可能被遮盖。请补充需要保护的简称和专名到个人词表。`--no-words` 仅关闭个人词表。
+- `image` 保留图片专用标签、地区和跨识别框词表检查，命中时遮整行。六个快捷入口没有统一的自动图片上传拦截。先用 `image` 或 `cover` 另存和复核。
+- 每个请求单独生成占位符。本地私有词匹配忽略大小写。Magpie 对部分测试数据有豁免，例如 `demo@example.test`。任何自动检测都有遗漏。
 
 [私有词表](#私有词表)请使用普通文件。客户端文字模式和 Claude 原生模式均拒绝符号链接。文字模式过滤失败时不提交。
 
@@ -153,6 +160,8 @@ python3 -I test/test_sync.py
 python3 -I test/check.py
 python3 -I test/service.py
 python3 -I test/agents.py
+python3 -I test/parity.py
+python3 -I test/deploy.py
 python3 -I plugins/claude-code/tests/test_guard.py
 
 ./magpie check
@@ -169,6 +178,10 @@ git diff --cached --submodule=short
 ## 发版与部署
 
 [GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 `main` 也会测试并发版，包括仅修改文档的提交。PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。定时或手动检查上游时，所用文件没有变化就会跳过发版。
+
+可选复验使用 `node test/inputs.mjs`（Node 24）和 `python3 -IB test/regions.py`（Noto Sans CJK SC 与 Pillow）。在独立目录中执行 `test/parity.py` 会按需启动空闲自动退出的服务。
+
+已验证的本地构建可放在 `~/.local/share/agent-privacy-guard/releases/local-<提交号>`，在该目录执行 `./magpie build`、上述测试和 `./deploy activate-local`。激活前自动复验六个预览与原生过滤器。不兼容的发布版会保留当前安装，尚未安装时会报错。回滚使用当前目录的 `./deploy rollback`。回滚到旧版也会恢复旧版更新行为。
 
 可选部署需要 Bash、curl、flock、Git、本机 Docker、Python 及 Pillow。定时部署还需 systemd 用户服务。新版本先构建和测试，通过后再切换目录链接。
 
