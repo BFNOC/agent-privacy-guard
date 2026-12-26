@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { isAbsolute } from "node:path"
 import { Plugin } from "@opencode/plugin"
@@ -16,12 +17,19 @@ function filter(text: string) {
 export default Plugin.define({
   id: "agent-private",
   async setup(ctx) {
+    let prepared = process.env.APG_PREPARED_SHA256
+    delete process.env.APG_PREPARED_SHA256
     await ctx.session.hook("prompt", (event) => {
+      const once = prepared
+      prepared = undefined
       const text = event.prompt.text
       const files = event.prompt.files?.length
       event.prompt.text = withheld
       event.prompt.files = []
-      if (!files && typeof text === "string") event.prompt.text = filter(text)
+      if (!files && typeof text === "string") {
+        const same = once && createHash("sha256").update(text).digest("hex") === once
+        event.prompt.text = same ? text : filter(text)
+      }
     })
     await ctx.tool.hook("execute.after", (event) => {
       if (event.status !== "completed") {

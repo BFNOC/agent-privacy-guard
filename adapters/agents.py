@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -IB
 """Filter prompts locally, then invoke a chosen CLI. No credentials or endpoint configuration."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve()
 ADAPTERS = HERE.parent
@@ -28,7 +30,9 @@ class Filter:
         if self.words.is_symlink() or (self.words.exists() and
                 (not self.words.is_file() or self.words.stat().st_size > 262144)):
             raise SystemExit("Invalid private dictionary.")
-        self.masker = guard.Masker(self.words)
+        # Older Hub launchers clear this between exports. No plaintext, labels
+        # or mappings are retained by the adapter.
+        self.masker = SimpleNamespace(cache={})
         self.dictionary = ["-w", self.words] if self.words.exists() else ["--no-words"]
         if not self.words.exists():
             print("No private dictionary. Names and places may be missed.", file=sys.stderr)
@@ -37,14 +41,15 @@ class Filter:
         if not text.strip() or chr(0) in text or len(text.encode()) > LIMIT:
             raise SystemExit("Expected non-empty UTF-8 text of at most 64 KiB.")
         proc = subprocess.run([ROOT / "privacy", "text", "--mode", "auto", *self.dictionary],
-                              input=self.masker.mask(text).encode(), capture_output=True, timeout=320)
+                              input=text.encode(), capture_output=True, timeout=320)
         if proc.returncode or not proc.stdout.strip():
             raise SystemExit("Local filtering failed. Text withheld.")
-        return self.masker.mask(proc.stdout.decode("utf-8"))
+        return proc.stdout.decode("utf-8")
 
 
 def setup(agent, plugin, preview):
     env = os.environ.copy()
+    env.pop("APG_PREPARED_SHA256", None)
     cmd = [agent]
     if agent == "claude":
         for path in ("guard.py", "hooks/hooks.json", ".claude-plugin/plugin.json"):
@@ -52,6 +57,7 @@ def setup(agent, plugin, preview):
                 raise SystemExit("Claude Code plugin missing.")
         if env.get("CLAUDE_CODE_SIMPLE"):
             raise SystemExit("Simple mode can disable plugins.")
+        env["APG_REQUIRE_ENGINE"] = "1"
         cmd += ["--plugin-dir", str(plugin)]
     elif agent in ("pi", "opencode"):
         env["APG_PREVIEW"] = str(preview)
@@ -122,6 +128,10 @@ def native(agent, plugin=PLUGIN, preview=HERE):
 def dispatch(agent, text, plugin=PLUGIN, preview=HERE, session=None, resume=False):
     cmd, env = setup(agent, plugin, preview)
     data = text.encode()
+    if agent in ("pi", "opencode"):
+        # dispatch receives the filtered prompt. Match it exactly once at
+        # the extension boundary. Never trust a marker from a parent shell.
+        env["APG_PREPARED_SHA256"] = hashlib.sha256(data).hexdigest()
     if agent == "claude":
         cmd += ["-p"]
         if session:

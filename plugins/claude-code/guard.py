@@ -2,6 +2,8 @@
 """Local, one-way text filtering. No network connections or transcript files."""
 import argparse
 import json
+import os
+import runpy
 from pathlib import Path
 import re
 import subprocess
@@ -72,6 +74,26 @@ class Masker:
         return text
 
 
+def selected_masker(*, model=True):
+    # The Python-only rules belong to the separately distributed standalone
+    # plugin. Never fall back to them after a full installation fails.
+    base = ROOT.parent.parent
+    if not (os.environ.get("APG_REQUIRE_ENGINE") or
+            ROOT.parent.name == "plugins" and (base / "magpie.lock.json").is_file()):
+        return Masker()
+    engine = runpy.run_path(str(base / "privacy"))
+    words = engine["read_input"](WORDS, 256 << 10) if os.path.lexists(WORDS) else b""
+    if not words and os.environ.get("APG_REQUIRE_WORDS") == "1":
+        raise ValueError
+
+    class Local:
+        def mask(self, text):
+            if not text.strip():
+                return text
+            return engine["native_rows"]([text], words, model=model)[0][0]
+    return Local()
+
+
 def block(message):
     return {"decision": "block", "reason": message, "hookSpecificOutput": {
         "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
@@ -86,7 +108,9 @@ def hook(event):
                 return {"hookSpecificOutput": {"hookEventName": kind, "permissionDecision": "deny",
                     "permissionDecisionReason": "本地隐私规则禁止直接读取该附件或词表。"}}
         return {}
-    masker = Masker()
+    # The agent adapter / native Mod already ran inference on the prompt.
+    # Check the submitted view using Magpie rules, without a second model call.
+    masker = selected_masker(model=kind != "UserPromptSubmit")
     if kind == "UserPromptSubmit":
         if event.get("attachments"):
             return block("已阻止附件。请先在本机处理为脱敏文本。")
@@ -123,7 +147,7 @@ def chat():
     session = str(uuid.uuid4())
     resume = False
     tty = sys.stdin.isatty()
-    masker = Masker()
+    masker = selected_masker()
     if tty:
         print("本地文本过滤已启动。每行发送一轮，/exit 退出。", file=sys.stderr)
     while True:
@@ -157,12 +181,12 @@ def main():
         if mode == "hook":
             print(json.dumps(hook(json.load(sys.stdin)), ensure_ascii=False))
         elif mode == "preview":
-            sys.stdout.write(Masker().mask(sys.stdin.read()))
+            sys.stdout.write(selected_masker().mask(sys.stdin.read()))
         else:
             return chat()
     except KeyboardInterrupt:
         return 130
-    except Exception:
+    except (Exception, SystemExit):
         if mode == "hook":
             print(json.dumps({"continue": False, "stopReason": "本地隐私检查异常，已请求终止。"}))
         else:

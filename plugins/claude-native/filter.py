@@ -1,13 +1,13 @@
 #!/usr/bin/env -S python3 -IB
-"""Local stdin helper for the native Mod. Never return a plaintext lookup table."""
+"""Local Claude Mod. Only Magpie decides which spans are sensitive."""
 import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
-import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,159 +15,114 @@ sys.path.insert(0, str(ROOT / "plugins/claude-code"))
 import guard
 
 LIMIT = 64 << 10
-MAX_WORDS = 256 << 10
 WORD = guard.WORDS
-# Only plain dictionary labels can be drawn locally. No markup, control
-# characters, URLs or arbitrary tool input in the restoration path.
 LABEL = re.compile(r"[\w ·-]{1,128}")
 TOKEN = re.compile(r"\{\{TEMP_[a-z2-7]{16}\}\}")
+TERM = re.compile(r"\{\{TERM_[a-z2-7]{8}\}\}")
+engine = runpy.run_path(str(ROOT / "privacy"))
 
 
 def dictionary():
-    if WORD.is_symlink():
-        raise ValueError
-    if not WORD.exists():
+    if not os.path.lexists(WORD):
         if os.environ.get("APG_REQUIRE_WORDS") == "1":
             raise ValueError
-        return ""
-    if not WORD.is_file() or not 0 < WORD.stat().st_size <= MAX_WORDS:
-        raise ValueError
-    data = WORD.read_bytes()
-    entries = [s for s in data.decode("utf-8-sig").splitlines() if s.strip() and not s.lstrip().startswith("#")]
-    if not 1 <= len(entries) <= 4096:
-        raise ValueError
-    return hashlib.sha256(data).hexdigest()
+        return b""
+    return engine["read_input"](WORD, 256 << 10)
 
 
-def issue_labels(raw, prepared, text, markers, masker):
-    # The filter can remove a marker inside a wider redaction. It must never
-    # invent, duplicate or reorder markers. Check the surviving subsequence.
-    minted = set(markers.values())
-    pending = (c for c in prepared if c in minted)
-    surviving = set()
-    for c in text:
-        if c in minted:
-            if c not in pending:
-                raise ValueError
-            surviving.add(c)
-
-    # A label in the input or model output is never evidence of ownership.
+def issue_labels(raw, text, hits, words):
+    # Never infer a private value from differences between two strings. Only
+    # exact dictionary hits certified by the engine are eligible for display.
     reserved = set(TOKEN.findall(raw)) | set(TOKEN.findall(text))
-    replacements = {}
-    spans = []
-    for value, marker in markers.items():
-        if marker not in surviving:
+    replacements, spans, origins = {}, [], {}
+    last = 0
+    for hit in hits or []:
+        marker, start, n = hit["Tag"], hit["Start"], hit["Length"]
+        if (type(start) is not int or type(n) is not int or start < last or n <= 0
+                or start + n > len(raw) or not TERM.fullmatch(marker) or marker in raw):
+            raise ValueError
+        last = start + n
+        value = raw[start:last]
+        if marker in origins and origins[marker][0] != value:
+            raise ValueError
+        origins.setdefault(marker, [value, start, 0])[2] += 1
+
+    occurrences = {}
+    for marker in TERM.findall(text):
+        occurrences[marker] = occurrences.get(marker, 0) + 1
+    for marker, (value, start, count) in origins.items():
+        if occurrences.get(marker) != count:
+            raise ValueError
+        if (value.casefold() not in words or not LABEL.fullmatch(value) or value.isdecimal()
+                or len(spans) >= 1024):
             continue
         for _ in range(4):
             nonce = base64.b32encode(secrets.token_bytes(10)).decode().lower()
             tag = "{{TEMP_" + nonce + "}}"
-            if tag not in reserved and masker.mask(tag) == tag:
+            if tag not in reserved and not any(w in tag.casefold() for w in words):
                 reserved.add(tag)
                 replacements[marker] = tag
-                spans.append([tag, raw.index(value), len(value)])
+                spans.append([tag, start, len(value)])
                 break
-        else:
-            replacements[marker] = "【…】"
-    return text.translate(str.maketrans(replacements)), spans
+    return [TERM.sub(lambda m: replacements.get(m[0], m[0]), text), spans]
 
 
-def filtered(raw, masker, with_words, model):
-    if not raw.strip():
-        return [raw, []]
-    limit = LIMIT if model else 512 << 10
-    if chr(0) in raw or len(raw.encode()) > limit:
+def handle(obj):
+    data = dictionary()
+    signature = hashlib.sha256(data).hexdigest() if data else ""
+    if obj.get("dictionary", signature) != signature:
         raise ValueError
-    # Scan the full context with private-use characters absent from the input.
-    # Random labels can look like credentials, so mint them only after scanning.
-    used = set(re.findall(r"[\ue000-\uf8ff]", raw))
-    available = (chr(i) for i in range(0xE000, 0xF900) if chr(i) not in used)
-    markers = {}
-
-    def replace(label, value):
-        if label != "私密词" or not LABEL.fullmatch(value) or value.isdecimal():
-            marker = "【" + label + "】"
-            return marker if masker.mask(marker) == marker else "【…】"
-        if value not in markers:
-            if len(markers) >= 1024:
-                raise ValueError
-            marker = next(available, None)
-            if marker is None:
-                raise ValueError
-            markers[value] = marker
-        return markers[value]
-
-    prepared = masker.mask(raw, substitute=replace)
-    opts = ["-w", str(WORD)] if with_words else ["--no-words"]
-    text = prepared
-    if model:
-        proc = subprocess.run([ROOT / "privacy", "text", *opts], input=prepared.encode(),
-                              timeout=18, capture_output=True, check=True)
-        text = proc.stdout.decode()
-    spans = []
-    if markers:
-        text, spans = issue_labels(raw, prepared, text, markers, masker)
-    if not text.strip() or len(text.encode()) > limit or masker.mask(text) != text:
-        raise ValueError
-    return [text, spans]
-
-
-def main():
-    sample = sys.argv[1:] == ["--check"]
-    obj = {"texts": ["APG local check"]} if sample else json.loads(sys.stdin.buffer.read((2 << 20) + 1))
-    if "audit" in obj:
-        signature = dictionary()
-        texts = obj["audit"]
-        if obj.get("dictionary", signature) != signature or not isinstance(texts, list):
+    def scan(texts, model):
+        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
             raise ValueError
-        masker = guard.Masker()
-        # Use the local rules only. Do not re-run inference on old messages.
-        def clean(t):
-            # The API view can include the original attribution reminder even
-            # when the sent rendering was filtered. No blanket reminder skip.
-            if t.startswith("<system-reminder>\nAttribution for git commits"):
-                t = t.replace("<noreply@anthropic.com>", "<>")
-            return masker.mask(t) == t
-        allowed = all(isinstance(t, str) and clean(t) for t in texts)
-        print(json.dumps({"allowed": allowed and dictionary() == signature}))
-        return
+        rows = engine["native_rows"](texts, data, model=model)
+        if data != dictionary():
+            raise ValueError
+        return rows
+
+    if "audit" in obj:
+        texts = obj["audit"]
+        if not isinstance(texts, list):
+            raise ValueError
+        prefix = "<system-reminder>\nAttribution for git commits"
+        texts = [t.replace("<noreply@anthropic.com>", "<>") if t.startswith(prefix) else t for t in texts]
+        rows = scan(texts, False)
+        return {"allowed": all(row[0] == t for t, row in zip(texts, rows))}
     if "mention" in obj:
         decision = guard.hook({"hook_event_name": "PreToolUse", "tool_name": "Read",
                                "tool_input": {"file_path": obj["mention"]}})
         path = Path(obj["mention"]).expanduser()
-        allowed = False
-        if not decision and path.is_file() and path.stat().st_size <= LIMIT:
-            signature = dictionary()
-            if obj.get("dictionary", signature) != signature:
-                raise ValueError
-            # Mentions can be attached before a tool hook runs. Withhold
-            # sensitive files and let the user request a filtered Read.
-            with path.open("rb") as file:
-                raw = file.read(LIMIT + 1).decode()
-            allowed = (len(raw.encode()) <= LIMIT and not chr(0) in raw and
-                       filtered(raw, guard.Masker(), bool(signature), True)[0] == raw and
-                       dictionary() == signature)
-        print(json.dumps({"allowed": allowed}))
-        return
-    limit = LIMIT if obj.get("model", True) else 512 << 10
+        if decision or not path.is_file() or path.is_symlink() or path.stat().st_size > LIMIT:
+            return {"allowed": False}
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1).decode()
+        return {"allowed": len(raw.encode()) <= LIMIT and scan([raw], True)[0][0] == raw}
+    model = obj.get("model", True)
+    limit = LIMIT if model else 512 << 10
     texts = obj["texts"]
-    if not isinstance(texts, list) or len(texts) > 128 or sum(len(t.encode()) for t in texts) > limit:
+    if (type(model) is not bool or not isinstance(texts, list) or len(texts) > 128
+            or sum(len(t.encode()) for t in texts) > limit):
         raise ValueError
-    signature = dictionary()
-    if obj.get("dictionary", signature) != signature:
+    words = {s.strip().casefold() for s in data.decode("utf-8-sig").splitlines()
+             if s.strip() and not s.lstrip().startswith("#")}
+    results = scan(texts, model)
+    rows = [issue_labels(raw, text, hits, words) for raw, (text, hits) in zip(texts, results)]
+    return {"dictionary": signature, "rows": rows}
+
+
+def main():
+    if sys.argv[1:] == ["--check"]:
+        print("words" if handle({"texts": ["APG local check"]})["dictionary"] else "rules")
+        return
+    payload = sys.stdin.buffer.read((2 << 20) + 1)
+    if len(payload) > 2 << 20:
         raise ValueError
-    masker = guard.Masker()
-    rows = [filtered(text, masker, bool(signature), obj.get("model", True)) for text in texts]
-    if dictionary() != signature:
-        raise ValueError
-    if sample:
-        print("words" if signature else "rules")
-    else:
-        print(json.dumps({"dictionary": signature, "rows": rows}, ensure_ascii=False))
+    print(json.dumps(handle(json.loads(payload)), ensure_ascii=False))
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except Exception:
+    except (Exception, SystemExit):
         sys.exit("Local privacy check failed.")

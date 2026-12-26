@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { isAbsolute } from "node:path"
 
@@ -12,10 +13,15 @@ function filter(text: string) {
   return r.stdout
 }
 export default function privacy(pi: any) {
+  let prepared = process.env.APG_PREPARED_SHA256
+  delete process.env.APG_PREPARED_SHA256
   pi.on("input", async (event: any, ctx: any) => {
+    const once = prepared
+    prepared = undefined
     try {
       if (event.images?.length || !event.text?.trim()) throw new Error()
-      return { action: "transform", text: filter(event.text), images: [] }
+      const same = once && createHash("sha256").update(event.text).digest("hex") === once
+      return { action: "transform", text: same ? event.text : filter(event.text), images: [] }
     } catch {
       ctx.ui?.notify?.("输入含附件或本地过滤失败，已停止。", "error")
       return { action: "handled" }
