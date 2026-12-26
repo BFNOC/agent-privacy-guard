@@ -23,9 +23,9 @@ PACKAGES = ("lazyre", "pii/guard", "pii/guard/coreml", "pii/guard/levelzero",
 EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
           "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
-INPUTS = ("go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
+INPUTS = ("china.go", "china_test.go", "regions.txt", "go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
           "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES")
-LICENSES = ("Apache-2.0.txt", "Go-LICENSE", "claude-code-redact-MIT.txt", "MPL-2.0.txt", "Magpie-MIT.txt",
+LICENSES = ("province-city-china-MIT.txt", "Apache-2.0.txt", "Go-LICENSE", "claude-code-redact-MIT.txt", "MPL-2.0.txt", "Magpie-MIT.txt",
             "MiniLM-MIT.txt", "Unicode-3.0.txt", "jieba-MIT.txt", "stringish-LICENSE",
             "uax29-LICENSE", "x-net-LICENSE", "x-net-PATENTS", "x-sys-LICENSE", "x-sys-PATENTS")
 
@@ -172,7 +172,7 @@ def docker_env():
 
 def fingerprint():
     return sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
-                              for f in (*INPUTS, "magpie", "adapters/preview.go", *("licenses/" + n for n in LICENSES))))
+                              for f in (*INPUTS, "magpie", "adapters/preview.go", "adapters/preview_test.go", *("licenses/" + n for n in LICENSES))))
 
 
 def locks(directory):
@@ -225,10 +225,11 @@ def build(lock, files, models, runtime=False):
             if name.endswith(".go"):
                 data = data.replace(b"github.com/yetone/magpie/internal/", IMPORT)
             dst.write_bytes(data)
-        adapter = stage / "internal/redact/apg_preview.go"
-        if adapter.exists():
-            raise ValueError("upstream conflicts with the request preview adapter")
-        shutil.copyfile(ROOT / "adapters/preview.go", adapter)
+        for name in ("preview.go", "preview_test.go"):
+            adapter = stage / "internal/redact" / ("apg_" + name)
+            if adapter.exists():
+                raise ValueError("upstream conflicts with the request preview adapter")
+            shutil.copyfile(ROOT / "adapters" / name, adapter)
         command = ["docker", "build", "-t", tag]
         if runtime:
             tag = "local/agent-privacy-guard:runtime"

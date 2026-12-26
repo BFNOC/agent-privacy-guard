@@ -83,7 +83,7 @@ func hits(ll []line, o redact.Options, requireAll bool) []bool {
 	ends := make([]int, len(ll))
 	for i, l := range ll {
 		c := compact(l.s)
-		marked[i] = labelsInImage.MatchString(c) || redact.RequestPreview(l.s, o) != l.s || (c != l.s && redact.RequestPreview(c, o) != c)
+		marked[i] = labelsInImage.MatchString(c) || redact.Preview(l.s, o) != l.s || (c != l.s && len(cnPack([]string{c})[0]) != 0)
 		all.WriteString(c)
 		ends[i] = all.Len()
 	}

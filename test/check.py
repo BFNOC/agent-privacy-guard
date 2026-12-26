@@ -12,6 +12,7 @@ base = Path(__file__).resolve().parent
 root = base.parent
 launcher = Path(sys.argv[1]) if len(sys.argv) == 2 else root / "privacy"
 text = (base / "prompt.txt").read_text()
+text += "地区：中国广东省深圳市南山区\n"
 text += "API_KEY=" + "sk-" + "proj-" + "A1b2C3d4" * 4 + "\n"
 png = (base / "sample.png").read_bytes()
 rects = json.loads((base / "rects.json").read_text())
@@ -45,8 +46,8 @@ raw, t = run("text", "--no-words",src=text.encode())
 s = raw.decode()
 for marker in ("{{PHONE_", "{{EMAIL_", "{{API_KEY_", "{{PERSON_", "{{ADDRESS_"):
     assert marker in s
-assert "晨风北校区" not in s and "林示例" not in s
-print(f"PASS text with AstrLink + rules ({t:.2f}s). Always check school names with a custom list.",flush=True)
+assert all(term not in s for term in ("晨风小学", "晨风北校区", "林示例", "广东", "深圳", "南山"))
+print(f"PASS text with AstrLink + rules ({t:.2f}s). School, campus, repeated name and address hidden without dictionary.",flush=True)
 s = run("text","-w",base/"terms.txt",src=text.encode())[0].decode()
 for term in ("星灯市","晨风小学","晨风北校区","林示例","13800000000","dummy-qa92@training-sample.dev","sk-proj-A1b2"):
     assert term not in s
@@ -55,6 +56,10 @@ print("PASS custom terms, ordinary sentence unchanged. Observed: .test email is 
 with tempfile.TemporaryDirectory() as td:
     tmp=Path(td)
     dest=tmp/"out.png"
+    run("image","--no-words","-o",dest,src=png)
+    validate(Image.open(dest),False)
+    dest.unlink()
+    print("PASS without dictionary, school, campus, teacher, phone and email masked",flush=True)
     marker=tmp/"collision.txt"
     marker.write_text("TERM\n")
     assert run("text","-w",marker,src=b"TERM")[0].startswith(b"{{TERM_")

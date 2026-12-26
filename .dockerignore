@@ -2,6 +2,9 @@
 !go.mod
 !go.sum
 !main.go
+!china.go
+!china_test.go
+!regions.txt
 !image.go
 !service.go
 !internal/
