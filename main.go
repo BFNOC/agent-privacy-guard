@@ -136,9 +136,13 @@ func process(mode byte, list, data []byte) (out []byte, failure string) {
 			}
 		}
 	}()
-	opts := redact.Options{Secrets: true, Personal: true, MinScore: guard.MinScore, NamesByModel: true}
+	opts := redact.Options{Secrets: true, Personal: true, WordsAnyCase: true, MinScore: guard.MinScore, NamesByModel: true}
+	addLocalRules(&opts)
 	if len(list) > 0 {
 		opts.Words = dictionary(list)
+	}
+	if mode == 'N' {
+		return nativeRows(data, opts), ""
 	}
 	if mode != 'C' {
 		opts.Model = classifier(textModel())
@@ -150,14 +154,50 @@ func process(mode byte, list, data []byte) (out []byte, failure string) {
 	if strings.TrimSpace(raw) == "" {
 		stop("empty text")
 	}
-	result, check := redact.PreviewChecked(raw, opts)
+	result, _ := preview(raw, opts, false)
+	return []byte(result), ""
+}
+
+func preview(raw string, opts redact.Options, native bool) (string, []redact.TermSpan) {
+	result, check, spans := redact.PreviewChecked(raw, opts, native)
 	check = strings.ToLower(check)
 	for _, term := range opts.Words {
 		if strings.Contains(check, strings.ToLower(term)) {
 			stop("dictionary item remains in output")
 		}
 	}
-	return []byte(result), ""
+	return result, spans
+}
+
+// Local plugin protocol. Only new messages use inference. Rechecking history
+// uses Magpie rules, without running inference again or storing old messages.
+func nativeRows(data []byte, opts redact.Options) []byte {
+	var request struct {
+		Texts []string
+		Model bool
+	}
+	if !utf8.Valid(data) || json.Unmarshal(data, &request) != nil || len(request.Texts) > 8192 {
+		stop("invalid native request")
+	}
+	limit := 2 << 20
+	if request.Model {
+		limit = maxText
+		opts.Model = classifier(textModel())
+	}
+	rows := make([][2]any, 0, len(request.Texts))
+	for _, text := range request.Texts {
+		limit -= len(text)
+		if limit < 0 || strings.ContainsRune(text, 0) {
+			stop("invalid native request")
+		}
+		result, spans := preview(text, opts, true)
+		rows = append(rows, [2]any{result, spans})
+	}
+	out, err := json.Marshal(rows)
+	if err != nil {
+		stop("invalid native result")
+	}
+	return out
 }
 
 func main() {

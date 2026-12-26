@@ -239,7 +239,7 @@ def duration(value):
 
 def read_input(path, limit):
     if path:
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             fail("Expected a regular file.")
         with path.open("rb") as f:
             data = f.read(limit + 1)
@@ -248,6 +248,21 @@ def read_input(path, limit):
     if not data or len(data) > limit:
         fail("Empty or oversized input.")
     return data
+
+
+def native_rows(texts, words, *, model):
+    """Local only. Use the very same pinned worker as text preview."""
+    data = json.dumps({"texts": texts, "model": model}, ensure_ascii=False).encode()
+    if not 0 < len(data) <= 3 << 20 or len(words) > MAX_WORDS:
+        raise ValueError
+    args = argparse.Namespace(idle_timeout=900, text_workers=2, image_workers=1, max_queue=64)
+    head = HEADER.pack(MAGIC, b"N", len(words), len(data))
+    rows = json.loads(unpack(Service(args).request(head, words + data)))
+    if (not isinstance(rows, list) or len(rows) != len(texts) or
+            any(not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str)
+                or (raw.strip() and not row[0].strip()) for raw, row in zip(texts, rows))):
+        raise ValueError
+    return rows
 
 
 def main():

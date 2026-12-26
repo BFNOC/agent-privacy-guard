@@ -3,9 +3,10 @@ WORKDIR /src
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOWORK=off
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
-COPY main.go image.go service.go models.lock.json ./
+COPY main.go china.go china_test.go regions.txt image.go service.go models.lock.json ./
 COPY internal/ ./internal/
 ENV GOPROXY=off
+RUN go test -mod=readonly ./internal/redact .
 RUN go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/filter .
 
 FROM scratch AS runtime

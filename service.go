@@ -31,7 +31,7 @@ type service struct {
 
 func (s *service) acquire(mode byte) (func(), bool) {
 	workers := s.text
-	if mode != 'T' {
+	if mode != 'T' && mode != 'N' {
 		workers = s.images
 	}
 	release := func() { <-workers }
@@ -103,6 +103,10 @@ func exchange(r io.Reader, w io.Writer, s *service) bool {
 		return false
 	}
 	switch mode {
+	case 'N':
+		if size > 3<<20 {
+			return false
+		}
 	case 'T':
 		if size > maxText {
 			return false
@@ -129,7 +133,7 @@ func exchange(r io.Reader, w io.Writer, s *service) bool {
 		defer release()
 		conn := w.(net.Conn)
 		timeout := 20 * time.Second
-		if mode != 'T' {
+		if mode != 'T' && mode != 'N' {
 			timeout = 120 * time.Second
 		}
 		conn.SetDeadline(time.Now().Add(timeout))

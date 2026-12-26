@@ -1,33 +1,53 @@
-// This file is staged inside Magpie's redact package at build time.
+// Staged inside Magpie's redact package. Use Preview's detector and options
+// unchanged. Only placeholder lifetimes and local UI metadata differ.
 package redact
 
 import (
 	"crypto/rand"
 	"encoding/base32"
 	"strings"
+	"unicode/utf8"
 )
 
-// RequestPreview uses the same detection path as Preview, but keeps no
-// process-wide pseudonym for an input. Repeats within one text still agree.
-func RequestPreview(s string, o Options) string {
-	out, _ := PreviewChecked(s, o)
-	return out
+// TermSpan never contains plaintext. Offsets are Unicode code points, as
+// consumed by the native terminal renderer (Array.from) and Python.
+type TermSpan struct {
+	Tag           string
+	Start, Length int
 }
 
-// Keep generated labels separate from text supplied by the caller.
-func PreviewChecked(s string, o Options) (string, string) {
+func PreviewChecked(s string, o Options, native bool) (string, string, []TermSpan) {
 	type item struct{ kind, value string }
 	seen := make(map[item]string)
+	upstream := o.previewPut()
 	put := func(kind, value string) string {
 		k := item{kind, value}
 		if tag, ok := seen[k]; ok {
 			return tag
+		}
+		// Preserve the upstream non-placeholder renderings.
+		if kind == "USERNAME" || kind == "IP" {
+			if v := upstream(kind, value); !strings.HasPrefix(v, "{{") {
+				return v
+			}
 		}
 		var nonce [5]byte
 		rand.Read(nonce[:])
 		tag := "{{" + kind + "_" + strings.ToLower(base32.StdEncoding.EncodeToString(nonce[:])) + "}}"
 		seen[k] = tag
 		return tag
+	}
+	var terms []TermSpan
+	if native && len(o.Words) != 0 {
+		last, offset := 0, 0
+		o.at = func(start, end int, h Hit) {
+			if h.By != ByWord || h.Kind != "TERM" || h.Action == Warn {
+				return
+			}
+			offset += utf8.RuneCountInString(s[last:start])
+			last = start
+			terms = append(terms, TermSpan{h.Placeholder, offset, utf8.RuneCountInString(s[start:end])})
+		}
 	}
 	out, _ := mask(s, withModel(o, []string{s}), put, false)
 	check := out
@@ -42,5 +62,5 @@ func PreviewChecked(s string, o Options) (string, string) {
 			check = strings.NewReplacer(pairs...).Replace(out)
 		}
 	}
-	return out, check
+	return out, check, terms
 }
