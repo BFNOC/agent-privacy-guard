@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 root="$HOME/.local/share/agent-privacy-guard"
 units="$HOME/.config/systemd/user"
-here="$(cd -- "$(dirname -- "$0")" && pwd)"
+here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 mkdir -p "$root/releases"
 exec 9>"$root/deploy.lock"
 flock -n 9 || { echo "Deployment already running" >&2; exit 1; }
@@ -42,6 +42,27 @@ if s["running"] and not s["idle_seconds"]:
     echo "Active release: $path"
 }
 
+promote() {
+    local path="$1" old
+    old="$(readlink "$root/current" || true)"
+    if [[ "$old" == "$path" ]]; then
+        return
+    fi
+    if [[ -n "$old" ]]; then
+        ln -s "$old" "$root/previous.$$"
+    fi
+    activate "$path"
+    if [[ -n "$old" ]]; then
+        mv -Tf "$root/previous.$$" "$root/previous"
+    fi
+}
+
+verify_policy() {
+    # Run the existing installation's synthetic regression suite against
+    # the candidate. The candidate cannot silently drop a test.
+    python3 -IB "$here/test/parity.py" "$1"
+}
+
 update() {
     local tag dst old
     tag="$(curl --proto '=https' -fsS --retry 2 --max-time 45 \
@@ -59,6 +80,11 @@ update() {
     # No local project, credentials, or real dictionaries are copied.
     GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 --branch "$tag" --single-branch \
       https://github.com/BFNOC/agent-privacy-guard.git "$stage"
+    if [[ ! -f "$stage/test/parity.py" || ! -f "$stage/china.go" ]]; then
+        [[ -n "$old" ]] || { echo "No compatible release available." >&2; return 1; }
+        echo "Keeping current release. $tag lacks the local Magpie and Chinese privacy tests." >&2
+        return 0
+    fi
     (
       cd "$stage"
       ./magpie build
@@ -66,6 +92,11 @@ update() {
       python3 -I test/check.py
       python3 -I test/service.py
       python3 -I test/agents.py
+      if ! verify_policy "$stage"; then
+          ./privacy stop >/dev/null || true
+          exit 1
+      fi
+      ./privacy stop >/dev/null
       if command -v node >/dev/null; then
           node test/native.mjs
       else
@@ -82,15 +113,15 @@ update() {
     fi
     mv -T "$stage" "$dst"
     trap - EXIT
-    activate "$dst"
-    if [[ -n "$old" ]]; then
-        ln -s "$old" "$root/previous.$$"
-        mv -Tf "$root/previous.$$" "$root/previous"
-    fi
+    promote "$dst"
 }
 
 case "${1:-}" in
     update) update ;;
+    activate-local)
+        [[ "$here" == "$root"/releases/local-* && -f "$here/china.go" ]] || exit 2
+        verify_policy "$here"
+        promote "$here" ;;
     enable)
         update
         mkdir -p "$units"
@@ -107,5 +138,5 @@ case "${1:-}" in
         "$previous/privacy" text "${probe[@]}" --no-words <<< "rollback check" >/dev/null
         activate "$previous"
         echo "Disable the timer to stay on this release." ;;
-    *) echo "Usage: ./deploy {update|enable|disable|rollback}" >&2; exit 2 ;;
+    *) echo "Usage: ./deploy {update|enable|disable|rollback|activate-local}" >&2; exit 2 ;;
 esac
