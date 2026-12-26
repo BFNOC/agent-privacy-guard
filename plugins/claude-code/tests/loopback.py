@@ -12,7 +12,7 @@ assert Path.home().parent == Path("/tmp") and not Path("/sys/class/net/eth0").ex
 Path.home().mkdir(exist_ok=True)
 os.chdir(Path.home())
 os.environ["ANTHROPIC_API_KEY"] = "offline-test-only"
-SECRET = "privacy-check@example.test"
+SECRET = "privacy-check@training-sample.dev"
 Path("fixture.txt").write_text("qa contact " + SECRET + " end\n")
 calls = []
 

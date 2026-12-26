@@ -88,6 +88,11 @@ def exercise():
         drain(fd, 18, "❯")
         drain(fd, .65)
         send(fd, "/privacy", "APG ready")
+        code = 'const apiKey = process.env.API_KEY; password = os.getenv("APP_PASSWORD"); const h = `Bearer ${token}`'
+        send(fd, code + " 13800000000 广东 深圳 星灯市晨风小学 林老师", "TEST_OK")
+        payload = json.dumps(calls, ensure_ascii=False)
+        assert code.replace('"', '\\"') in payload and not any(w in payload for w in ("13800000000", "广东", "深圳", "星灯", "林老师"))
+        print("PASS real prompt keeps code, masks phone before transport", flush=True)
         send(fd, "echo-apg 青柠 青柠松塔 南风星湾 青柠松塔", "REPLY_青柠松塔")
         body = check_requests()
         assert "context-test" in body

@@ -18,6 +18,10 @@ class GuardTests(unittest.TestCase):
         words = patch.object(guard, "WORDS", self.file)
         words.start()
         self.addCleanup(words.stop)
+        # This suite targets the separately installed, standalone plugin.
+        root = patch.object(guard, "ROOT", Path(self.directory.name) / "standalone")
+        root.start()
+        self.addCleanup(root.stop)
         self.masker = guard.Masker(self.file)
 
     def test_school(self):

@@ -8,12 +8,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(sys.argv[1]).resolve().parent if len(sys.argv) > 1 else ROOT
 clients = ("claude", "codex", "pi", "opencode", "grok", "agy")
-sample = "demo_42 测试词甲 user@example.test".encode()
+sample = "demo_42 测试词甲 user@training-sample.dev".encode()
 
 
 def check_native_labels(native, home, words):
@@ -24,50 +24,39 @@ def check_native_labels(native, home, words):
     tag = "{{TEMP_" + nonce + "}}"
     with patch.dict(os.environ, HOME=str(home)):
         helper = runpy.run_path(str(native / "filter.py"))
-        masker = helper["guard"].Masker()
-
         def scan(text):
-            return helper["filtered"](text, masker, True, True)
+            return helper["handle"]({"texts": [text]})["rows"][0]
 
         with patch("secrets.token_bytes", return_value=base64.b32decode(nonce.upper())):
             assert scan("echo-apg 青柠松塔") == ["echo-apg " + tag, [[tag, 9, 4]]]
             assert scan("我是青柠松塔")[0] == "我是" + tag
-            # Exhaust all retries with a collision. Never claim a user's tag.
-            assert helper["filtered"](tag + " 青柠", masker, True, False) == [tag + " 【…】", []]
+            # Force a collision. The existing tag cannot acquire a private value.
+            content, spans = scan(tag + " 青柠")
+            assert not spans and "青柠" not in content and "{{TERM_" in content
 
-        # Previously supplied lookalikes must still go through the model.
-        raw = "\ue000 {{TEMP_abcdefghijklmnop}} 🚲 青柠松塔 青柠松塔 user@example.test"
-        calls = []
-        real_run = subprocess.run
-
-        def observe(*args, **kwargs):
-            calls.append(kwargs["input"].decode())
-            return real_run(*args, **kwargs)
-
-        with patch("subprocess.run", side_effect=observe):
+        raw = "\ue000 {{TEMP_abcdefghijklmnop}} 🚲 青柠松塔 青柠松塔 user@training-sample.dev"
+        engine = helper["engine"]
+        with patch.dict(engine, {"native_rows": Mock(
+                wraps=engine["native_rows"])}):
             text, spans = scan(raw)
-        assert len(calls) == 1 and calls[0].startswith("\ue000 {{TEMP_abcdefghijklmnop}}")
-        assert "青柠" not in calls[0] and "user@example" not in calls[0]
+            engine["native_rows"].assert_called_once()
+            assert engine["native_rows"].call_args.args[0] == [raw]
         [(generated, start, length)] = spans
-        assert raw[start:start + length] == "青柠松塔" and generated not in calls[0]
-        assert text.startswith("\ue000 ") and text.count(generated) == 2 and "【邮箱】" in text
-        assert "青柠" not in text and "user@example" not in text
-
-        # A broader model redaction wins. Never reconstruct a missing match.
-        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, b"withheld")):
-            assert scan("echo-apg 青柠松塔") == ["withheld", []]
-
+        assert raw[start:start+length] == "青柠松塔" and generated not in raw
+        assert text.startswith("\ue000 ") and text.count(generated) == 2 and "{{EMAIL_" in text
+        assert "青柠" not in text and "user@training-sample" not in text
         issue = helper["issue_labels"]
-        markers = {"青柠": "\ue000", "南风星湾": "\ue001"}
-        before = "\ue000 \ue001"
-        partial, spans = issue("青柠 南风星湾", before, "withheld \ue001", markers, masker)
-        assert len(spans) == 1 and spans[0][1:] == [3, 4] and partial == "withheld " + spans[0][0]
-        for invalid in ("\ue000 \ue000", "\ue001 \ue000"):
+        marker = "{{TERM_abcdefgh}}"
+        hit = dict(Tag=marker, Start=0, Length=2)
+        for original, result, hits in (("青柠", marker + marker, [hit]),
+                                       ("青柠" + marker, marker, [hit]),
+                                       ("青柠松塔", marker*2, [hit, dict(hit, Start=2)])):
             try:
-                issue("青柠 南风星湾", before, invalid, markers, masker)
+                issue(original, result, hits, {"青柠", "松塔"})
             except ValueError:
                 continue
-            raise AssertionError("accepted duplicate or reordered markers")
+            raise AssertionError("accepted forged labels")
+        assert issue("青柠", "withheld", None, {"青柠"}) == ["withheld", []]
     print("PASS native generated labels survive a secret-like suffix, raw lookalikes scanned")
 
 
@@ -105,6 +94,7 @@ Path("called").write_text(client)
 if client == "claude" and flags.count("--plugin-dir") == 2:
     assert Path(flags[-1], "hooks/register.js").is_file()
     assert os.environ["APG_REQUIRE_WORDS"] == "1"
+    assert "APG_PREPARED_SHA256" not in os.environ
     print("native")
     sys.exit(0)
 if client == "grok":
@@ -124,17 +114,19 @@ if client == "opencode":
     assert "--standalone" in flags
     assert Path(json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])["plugins"][0], "index.ts").is_file()
 if client in ("pi", "opencode"):
+    import hashlib
     assert Path(os.environ["APG_PREVIEW"]).is_file()
+    assert os.environ["APG_PREPARED_SHA256"] == hashlib.sha256(data.encode()).hexdigest()
 if client == "codex":
     assert flags == ["exec","--ephemeral","-"]
-assert all(x not in str(flags) for x in ("demo_42","测试词甲","user@example"))
-assert "测试词甲" not in data and "user@example" not in data and "demo_42" in data
-assert "【邮箱" in data and "【私密词" in data
-print("internal@example.test", file=sys.stderr)
+assert all(x not in str(flags) for x in ("demo_42","测试词甲","user@training-sample"))
+assert "测试词甲" not in data and "user@training-sample" not in data and "demo_42" in data
+assert "{{EMAIL_" in data and "{{TERM_" in data
+print("internal@training-sample.dev", file=sys.stderr)
 if os.environ.get("FAIL"):
     print("do not echo this")
     sys.exit(7)
-answer = "response_42 answer@example.test"
+answer = "response_42 answer@training-sample.dev"
 if client == "agy":
     print(json.dumps({"event":"result","result":{"status":"SUCCESS","response":answer}}))
 else:
@@ -154,7 +146,7 @@ else:
         assert called.exists() == launch
         if launch:
             assert called.read_text() == args[0]
-        assert b"@example.test" not in proc.stdout + proc.stderr
+        assert b"@training-sample.dev" not in proc.stdout + proc.stderr
         if not ok:
             assert not proc.stdout and b"do not echo" not in proc.stderr
         return proc.stdout
@@ -171,7 +163,7 @@ else:
         for name in ("codex", "grok", "agy"):
             run(name, "--native", ok=False)
         print("PASS six adapters, local preview, response masking, unsupported modes and CLI errors")
-        assert b"native" in run("claude", "--native", data=b"", launch=True)
+        assert b"native" in run("claude", "--native", data=b"", launch=True, APG_PREPARED_SHA256="ignored")
         run("claude", "--native", ok=False, INVALID_MOD="1")
         run("claude", "--native", ok=False, TEST_VERSION="2.1.200")
         settings = home / ".claude/settings.json"
@@ -191,23 +183,23 @@ else:
             proc = subprocess.run([sys.executable, "-IB", native / "filter.py"], env=env, cwd=home,
                                   input=json.dumps(obj).encode(), capture_output=True, timeout=40)
             assert (proc.returncode == 0) == ok
-            assert b"example.test" not in proc.stdout + proc.stderr and b"private-value" not in proc.stdout
+            assert b"training-sample.dev" not in proc.stdout + proc.stderr and b"private-value" not in proc.stdout
             if ok:
                 return json.loads(proc.stdout)
             assert not proc.stdout
         words.write_text("测试词甲\n测试词\nabc-portal\n")
-        raw = "🚲 测试词甲 和 测试词甲，测试词 ABC-portal user@example.test password=private-value"
+        raw = "🚲 测试词甲 和 测试词甲，测试词 ABC-portal user@training-sample.dev password=private-value"
         result = bridge({"texts":[raw]})
         filtered, offsets = result["rows"][0]
         assert len(offsets)==3 and "测试词" not in filtered and "ABC-portal" not in filtered
-        assert "【邮箱】" in filtered and "【凭据】" in filtered
+        assert "{{EMAIL_" in filtered and "{{SECRET_" in filtered
         assert [raw[i:i+n] for tag,i,n in offsets] == ["测试词甲","测试词","ABC-portal"]
         assert filtered.count(offsets[0][0]) == 2
         other = home / "custom words"
         other.write_text("专用词条\n")
         result = subprocess.check_output([app / "claude-preview", other],
                                          input="专用词条".encode(), env=env, cwd=home)
-        assert "【私密词1】" in result.decode()
+        assert "{{TERM_" in result.decode() and "专用词条" not in result.decode()
         assert not bridge({"mention":str(words)})["allowed"]
         other.write_text("测试词甲")
         assert not bridge({"mention":str(other)})["allowed"]
@@ -219,7 +211,7 @@ else:
         bridge({"texts":["x"],"dictionary":"changed"}, ok=False)
         print("PASS native dictionary offsets, overlap, one-way credentials and limit checks")
         words.write_text("temp\n邮箱\n")
-        text, spans = bridge({"texts":["TEMP user@example.test"]})["rows"][0]
+        text, spans = bridge({"texts":["TEMP user@training-sample.dev"]})["rows"][0]
         assert not spans and "TEMP" not in text and "邮箱" not in text
         words.write_text("测试词甲\n")
         adjacent = "{{TEMP_abcdefghijklmnop}}测试词甲"
@@ -229,7 +221,7 @@ else:
         assert bridge({"audit": [protected]})["allowed"]
         reminder = "<system-reminder>\nAttribution for git commits\n<noreply@anthropic.com>"
         assert bridge({"audit":[reminder]})["allowed"]
-        for private in ("测试词甲", "user@example.test"):
+        for private in ("测试词甲", "user@training-sample.dev"):
             assert not bridge({"audit":[reminder+" "+private]})["allowed"]
         run("claude", "--native", "--append-system-prompt", "private", ok=False)
         words.unlink()
