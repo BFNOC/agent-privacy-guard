@@ -256,7 +256,7 @@ else:
         words.parent.chmod(0)
         try:
             bridge({"texts":["测试词甲"]}, code=12)
-            assert b'"continue": false' in refused(sys.executable, "-I", app / "plugins/claude-code/guard.py", "hook", data=prompt).stdout
+            assert b'"decision": "block"' in refused(sys.executable, "-I", app / "plugins/claude-code/guard.py", "hook", data=prompt).stdout
             assert refused(app / "privacy", "text", data="测试词甲".encode()).returncode
             run("claude", ok=False)
             run("claude", "--native", ok=False)

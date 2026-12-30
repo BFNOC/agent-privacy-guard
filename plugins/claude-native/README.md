@@ -28,7 +28,7 @@ Only plain dictionary matches of 1–128 characters are eligible for display res
 
 The local engine scans the original text, including user-supplied lookalikes. It returns character offsets for confirmed dictionary hits. Only those hits can receive temporary display labels. A broader redaction takes priority over display restoration. Inconsistent positions or occurrence counts fail the check.
 
-`/clear` resets mappings. Resuming history cannot recover the original display labels. The Mod accepts at most 4096 distinct display aliases per session. Model scans are limited to 64 KiB per batch, and rule-only context scans to 512 KiB. Each filter call by the Mod can take up to 120 seconds, including the wait for a free worker. The startup check (24 seconds) and the hooks of the classic plugin (10 seconds) have their own limits. A timeout or a large tool result can stop a turn or withhold content.
+`/clear` resets mappings. Resuming history cannot recover the original display labels. The Mod accepts at most 4096 distinct display aliases per session. Model scans are limited to 64 KiB per batch, and rule-only context scans to 512 KiB. Each filter call by the Mod can take up to 120 seconds, including the wait for a free worker. The prompt and tool-result hooks of the classic plugin also have 120 seconds. The startup check has 24 seconds. A timeout or a large tool result can stop a turn or withhold content.
 
 ## When content is withheld
 

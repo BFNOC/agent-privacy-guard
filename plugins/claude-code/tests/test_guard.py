@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -77,6 +78,28 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(set(obj), set(result))
             self.assertNotIn(raw, json.dumps(obj))
             self.assertIn("【邮箱1】", str(obj))
+
+    def test_failure_and_timeout_withhold(self):
+        raw = "demo@example.test"
+        tools = (("Read", {"type":"text","file":{"content":raw,"numLines":1}}),
+                 ("Bash", {"stdout":raw, "stderr":raw, "interrupted":False}),
+                 ("Grep", {"content":raw, "numFiles":1}))
+        events = [dict(hook_event_name="PostToolUse", tool_name=tool, tool_response=result) for tool, result in tools]
+        events.append(dict(hook_event_name="UserPromptSubmit", prompt=raw))
+        for reason, scan in (("失败", ValueError(raw)), ("超时", lambda **_: time.sleep(5))):
+            for event in events:
+                out = io.StringIO()
+                with patch.object(guard, "selected_masker", side_effect=scan), patch.object(guard, "DEADLINE", 1), \
+                        patch("sys.argv", ["guard.py", "hook"]), patch("sys.stdin", io.StringIO(json.dumps(event))), \
+                        patch("sys.stdout", out):
+                    self.assertEqual(guard.main(), 0)
+                self.assertNotIn(raw, out.getvalue())
+                self.assertIn("本地隐私检查" + reason, out.getvalue())
+                answer = json.loads(out.getvalue())
+                if "prompt" in event:
+                    self.assertEqual(answer["decision"], "block")
+                else:
+                    self.assertEqual(set(answer["hookSpecificOutput"]["updatedToolOutput"]), set(event["tool_response"]))
 
     def test_cli_input_only(self):
         with patch("sys.stdin", io.StringIO("contact user@example.test")), patch("subprocess.run") as run:
