@@ -18,8 +18,10 @@ CACHE = ROOT / ".cache"
 LOCK = ROOT / "magpie.lock.json"
 BASE = "https://github.com/yetone/magpie"
 IMPORT = b"github.com/BFNOC/agent-privacy-guard/internal/"
-PACKAGES = ("lazyre", "pii/guard", "pii/guard/coreml", "pii/guard/levelzero",
-            "ppocr", "redact", "steady")
+UPSTREAM = b"github.com/yetone/magpie/internal/"
+# Packages our own code imports. Upstream splits its helpers often, so the rest is followed.
+ROOTS = ("pii/guard", "ppocr", "redact")
+IMPORTED = re.compile(rb'^\s*(?:import\s+)?(?:[\w.]+\s+)?"' + re.escape(UPSTREAM) + rb'([A-Za-z0-9_/-]+)"', re.M)
 EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
           "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
@@ -63,12 +65,28 @@ def fetch(url, dest, limit, digest=None):
     os.replace(f.name, dest)
 
 
-def selected(path):
+def in_package(path, package):
     parent, _, name = path.rpartition("/")
-    return (path in EXTRAS or
-            (parent in {"internal/" + p for p in PACKAGES}
-             and re.fullmatch(r"[A-Za-z0-9_]+[.](go|s)", name)
-             and not name.endswith("_test.go")))
+    return (parent == "internal/" + package
+            and re.fullmatch(r"[A-Za-z0-9_]+[.](go|s)", name)
+            and not name.endswith("_test.go"))
+
+
+def sources(names, read):
+    """Read ROOTS and every upstream package they import, directly or not."""
+    files = {name: read(name) for name in EXTRAS.intersection(names)}
+    queue, seen = [(package, "this project") for package in ROOTS], set(ROOTS)
+    while queue:
+        package, importer = queue.pop()
+        found = {name: read(name) for name in names if in_package(name, package)}
+        if not found:
+            raise ValueError(f"no upstream source for internal/{package}, imported by {importer}")
+        files.update(found)
+        for name, data in found.items():
+            for path in {p.decode() for p in IMPORTED.findall(data)} - seen:
+                seen.add(path)
+                queue.append((path, name))
+    return files
 
 
 def archive_for(rev):
@@ -126,8 +144,7 @@ def snapshot(commit, models):
                 raise ValueError("unexpectedly large upstream member")
             return z.read(info)
 
-        files = {n[len(prefix):]: read(n[len(prefix):]) for n in z.namelist()
-                 if n.startswith(prefix) and selected(n[len(prefix):])}
+        files = sources([n[len(prefix):] for n in z.namelist() if n.startswith(prefix)], read)
         notices = {path: sha(read(path)) for path in NOTICES}
         if read("LICENSE") != (ROOT / "licenses/Magpie-MIT.txt").read_bytes():
             raise ValueError("Magpie license changed; review licenses before updating")
@@ -223,7 +240,7 @@ def build(lock, files, models, runtime=False):
             dst = stage / name
             dst.parent.mkdir(exist_ok=True, parents=True)
             if name.endswith(".go"):
-                data = data.replace(b"github.com/yetone/magpie/internal/", IMPORT)
+                data = data.replace(UPSTREAM, IMPORT)
             dst.write_bytes(data)
         for name in ("preview.go", "preview_test.go"):
             adapter = stage / "internal/redact" / ("apg_" + name)
