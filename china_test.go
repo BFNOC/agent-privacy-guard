@@ -1,10 +1,45 @@
 package main
 
 import (
-	"github.com/BFNOC/agent-privacy-guard/internal/redact"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/BFNOC/agent-privacy-guard/internal/redact"
 )
+
+func TestChineseBoundaries(t *testing.T) {
+	opts := redact.Options{Personal: true, NamesByModel: true}
+	addLocalRules(&opts)
+	tag := regexp.MustCompile(`\{\{([A-Z]+)_[a-z2-7]{8}\}\}`)
+	for _, tc := range []struct{ raw, want string }{
+		{"朝阳中学", "{{SCHOOL}}"},
+		{"我在朝阳中学上学。", "我在{{SCHOOL}}上学。"},
+		{"🚲 她在晨风小学任教。", "🚲 她在{{SCHOOL}}任教。"},
+		{"我们就读于北京市朝阳中学。", "我们就读于{{SCHOOL}}。"},
+		{"他在和平中学上学。", "他在{{SCHOOL}}上学。"},
+		{"我在学校上课。", "我在学校上课。"},
+		{"我在A小学上课。", "我在{{SCHOOL}}上课。"},
+		{"在实验学校上课。", "在{{SCHOOL}}上课。"},
+		{"大兴", "{{REGION}}"},
+		{" 大兴？\n", " {{REGION}}？\n"},
+		{"大兴区", "{{REGION}}"},
+		{"北京大兴", "{{REGION}}{{REGION}}"},
+		{"我在大兴。", "我在{{REGION}}。"},
+		{"来自大兴", "来自{{REGION}}"},
+		{"我是大兴人。", "我是{{REGION}}人。"},
+		{"大兴的天气怎么样", "{{REGION}}的天气怎么样"},
+		{"阿里人工智能", "阿里人工智能"},
+		{"姓名：大兴", "姓名：{{PERSON}}"},
+		{"大兴老师", "{{PERSON}}"},
+		{"大兴土木", "大兴土木"},
+	} {
+		got, _ := preview(tc.raw, opts, false)
+		if normalized := tag.ReplaceAllString(got, "{{${1}}}"); normalized != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.raw, normalized, tc.want)
+		}
+	}
+}
 
 func TestChineseRulePack(t *testing.T) {
 	opts := redact.Options{Secrets: true, Personal: true, NamesByModel: true, WordsAnyCase: true}

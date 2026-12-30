@@ -2,6 +2,7 @@
 import io
 import sys
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -48,6 +49,17 @@ for marker in ("{{PHONE_", "{{EMAIL_", "{{API_KEY_", "{{PERSON_", "{{ADDRESS_"):
     assert marker in s
 assert all(term not in s for term in ("晨风小学", "晨风北校区", "林示例", "广东", "深圳", "南山"))
 print(f"PASS text with AstrLink + rules ({t:.2f}s). School, campus, repeated name and address hidden without dictionary.",flush=True)
+for raw, expected in (
+    ("我在朝阳中学上学。", "我在{{SCHOOL}}上学。"),
+    ("大兴", "{{REGION}}"),
+    ("来自大兴", "来自{{REGION}}"),
+    ("我是大兴人", "我是{{REGION}}人"),
+    ("大兴的天气怎么样", "{{REGION}}的天气怎么样"),
+    ("姓名：大兴", "姓名：{{PERSON}}"),
+):
+    out = run("text", "--no-words", src=raw.encode())[0].decode()
+    assert re.sub(r"\{\{([A-Z]+)_[a-z2-7]{8}\}\}", r"{{\1}}", out) == expected, (raw, out)
+print("PASS school boundaries and district vs. person labels with AstrLink", flush=True)
 s = run("text","-w",base/"terms.txt",src=text.encode())[0].decode()
 for term in ("星灯市","晨风小学","晨风北校区","林示例","13800000000","dummy-qa92@training-sample.dev","sk-proj-A1b2"):
     assert term not in s

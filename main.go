@@ -93,8 +93,12 @@ func classifier(m *guard.Model) redact.Model {
 	return func(texts []string) [][]redact.Found {
 		out := make([][]redact.Found, len(texts))
 		for i, t := range texts {
+			trimmed := placeText(t)
 			for _, sp := range m.Find(t) {
 				if sp.Score < guard.MinScore {
+					continue
+				}
+				if sp.Label == "private_person" && preferRegion(t, trimmed, sp.Start, sp.End) {
 					continue
 				}
 				name := sp.Label

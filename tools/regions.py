@@ -14,7 +14,8 @@ files = {
     "area": "8dd1610533a2471598a6894a41c8017123d0d07bfdbc16d2bc486e7d91e82f8b",
 }
 names = set("中华人民共和国 中国 中国大陆 内蒙古 广西 西藏 宁夏 新疆 香港 澳门 台湾 港澳台 台北市 新北市 台中市 台南市 高雄市 桃园市".split())
-# Keep district and county suffixes. Bare words such as 和平 are ambiguous.
+# Only shorten reviewed districts. Bare words such as 和平 are ambiguous.
+district_aliases = {"大兴区"}
 generic = set("城区 矿区 郊区 东区 西区".split())
 for level, digest in files.items():
     data = (Path(sys.argv[1]) / (level + ".min.json")).read_bytes()
@@ -25,6 +26,8 @@ for level, digest in files.items():
         if "-" in name or name in generic:
             continue
         names.add(name)
+        if level == "area" and name in district_aliases:
+            names.add(name.removesuffix("区"))
         if level != "area":
             alias = re.sub(r"省$|市$|地区$|特别行政区$", "", name)
             if alias.endswith("自治州"):

@@ -127,7 +127,9 @@ Text mode accepts up to 64 KiB of UTF-8. All six adapters pass raw prompts direc
 
 The local pack uses Magpie's `ExtraModels` interface. It adds school names, teacher titles, labelled names and Chinese place names to the same span selection as upstream rules. Build tests compare with upstream `Preview` under matching options, ignoring random placeholder suffixes. No gateway is installed.
 
-The [public dataset](THIRD_PARTY_NOTICES) supplies 3,544 names and aliases after processing. It includes 中国, common province and city names, and many full district and county names. Ambiguous names may require context. The list can miss aliases, spelling variants and recent changes. Place names in code literals can match. Use a case-insensitive private dictionary for important names. `--no-words` disables only that dictionary. Magpie exempts some examples such as `demo@example.test`.
+The [public dataset](THIRD_PARTY_NOTICES) supplies 3,545 names and aliases after processing. It includes 中国, common province and city names, and many full district and county names. Ambiguous names may require context. The filter treats `大兴` on its own or in `来自大兴` as a district and in `姓名：大兴` as a person. In `我在朝阳中学上学。` it masks only the school name.
+
+The list can miss aliases, spelling variants and recent changes. Place names in code literals can match. Use a case-insensitive private dictionary for important names. `--no-words` disables only that dictionary. Magpie exempts some examples such as `demo@example.test`.
 
 The OCR path keeps image-specific label checks and handles private terms split across boxes. Use the separate image command and review the result before attaching it.
 
