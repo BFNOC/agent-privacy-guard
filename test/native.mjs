@@ -107,6 +107,12 @@ assert.equal(await step(history(label), approved), 0)
 assert.equal(await step([{role:"user",content:[{type:"image"}]}], approved), 0)
 assert.equal(await step(history("clean"), () => { throw Error("timeout") }), 0)
 assert.equal(await step({deny:"unreadable"}, approved), 0)
+// Arguments the model wrote never stop a step. Its text and the tool result beside them are still checked.
+const call = {type:"tool_use", id:"id", name:"Bash", input:{command:label}}
+const strict = e => ({exitCode:0, stdout:JSON.stringify({allowed:!JSON.stringify(e.audit).includes(label)})})
+assert.equal(await step([{role:"assistant",content:[call]}, ...history("clean")], strict), 1)
+assert.equal(await step([{role:"assistant",content:[call]}, ...history(label)], strict), 0)
+assert.equal(await step([{role:"assistant",content:[{type:"text",text:label}, call]}], strict), 0)
 output = row("check")
 const event = { door: "tool-result", message: { content: [
   { type: "tool_result", tool_use_id: "id", content: [{ type: "text", text: label }, { type: "image" }] },

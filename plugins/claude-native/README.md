@@ -18,7 +18,7 @@ The full installation uses the local Magpie detector and the Chinese rule pack. 
 | `prompt.mention` and `prompt.attachment` | Check mentioned files locally before attachment. Withhold the dictionary, recognized media, files over 64 KiB and sensitive files. Filter exposed attachment text separately. |
 | `prompt.context` and `prompt.compose` | Apply local rules to instruction files, context blocks and sections exposed by Claude Code. |
 | `session.append` | Check visible text and nested tool results. Withhold unscanned results on failure and state the reason. The engine can retain additional fields in local records. |
-| `turn.step` | Check the API message view with local rules before each model step. Unreadable messages, visible media, detected raw terms or an oversized helper request (about 2 MiB of JSON) can stop the step. Use `/clear` to start clean. |
+| `turn.step` | Check the API message view with local rules before each model step. Tool arguments are not checked. Unreadable messages, visible media, detected raw terms or an oversized helper request (about 2 MiB of JSON) can stop the step. Use `/clear` to start clean. |
 | `tool.call` | Refuse unresolved privacy labels in Write, Edit, MultiEdit and NotebookEdit. Other tools, including shell commands, can still write labels. |
 | `ui.render` | Restore known dictionary labels only in ordinary local terminal assistant replies. No restoration in commands, files or stored history. An attached client disables display restoration for this process. |
 
@@ -52,6 +52,7 @@ Prompts refused for their attachments, refused command arguments, refused `@file
 Known limits:
 
 - The final check before a model step also scans these notices. A dictionary entry that matches their wording, such as `Docker`, stops later steps until `/clear`. The notices are not exempt, because an exemption could hide private text.
+- Tool arguments, such as Bash commands and Edit content, are sent as they are. The model wrote them, so its provider already has them. Three cases can still expose text: resuming a session that ran without the Mod sends its old arguments again, changing the provider or relay during a session shows them to the new one, and private text that another hook adds to the arguments is not detected.
 - Content blocks of an unknown type pass through unchecked. Only text, tool results, images, documents and audio are recognized.
 - A context scan that fails while another check is running stops the next check, not the running one. The failed context itself is already withheld.
 
