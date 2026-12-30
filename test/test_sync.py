@@ -36,10 +36,27 @@ class UpdateTests(unittest.TestCase):
                 tools["revision"](value)
 
     def test_source_scope(self):
-        for path in ("internal/redact/../../outside.go", "internal/other/other.go",
-                     "internal/redact/sample_test.go", "internal/ppocr/testdata/data.go"):
-            self.assertFalse(tools["selected"](path))
-        self.assertTrue(tools["selected"]("internal/redact/redact.go"))
+        up = 'import "github.com/yetone/magpie/internal/%s"\n'
+        needed = {
+            "internal/pii/guard/guard.go": "package guard\n",
+            "internal/ppocr/ocr.go": 'import (\n\t"os"\n\talias "github.com/yetone/magpie/internal/new/direct"\n)\n',
+            "internal/redact/redact.go": "// " + up % "comment" + up % "ppocr",
+            "internal/new/direct/direct.go": up % "indirect",
+            "internal/indirect/indirect.go": up % "redact",
+        }
+        ignored = {
+            "internal/redact/../../outside.go": "",
+            "internal/redact/sample_test.go": up % "other",
+            "internal/ppocr/testdata/data.go": "",
+            "internal/other/other.go": "",
+            "internal/comment/comment.go": "",
+        }
+        tree = {name: text.encode() for name, text in {**needed, **ignored}.items()}
+        self.assertEqual(tools["sources"](list(tree), tree.__getitem__),
+                         {name: tree[name] for name in needed})
+        del tree["internal/indirect/indirect.go"]
+        with self.assertRaisesRegex(ValueError, "internal/indirect, imported by internal/new/direct/direct.go"):
+            tools["sources"](list(tree), tree.__getitem__)
 
     def test_reject_notice_or_dictionary_changes(self):
         for new in (dict(old, notices={}), dict(old, files={**old["files"], "internal/redact/zhdict.txt": "changed"})):
