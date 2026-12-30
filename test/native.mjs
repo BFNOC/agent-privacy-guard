@@ -18,7 +18,7 @@ const api = {
   command: { register: spec => assert.equal(spec.name, "privacy") },
   process: { run: async (args, opts) => {
     assert.deepEqual(args, ["python3", "-IB", "/mod/filter.py"])
-    assert.ok(opts.timeoutMs > 0)
+    assert.equal(opts.timeoutMs, 120000)
     return output(JSON.parse(opts.stdin))
   } },
 }
@@ -27,10 +27,12 @@ async function fire(event, e) {
     .every(([k, v]) => [v].flat().includes(e[k])))
   if (!handler) return e
   const next = value => { next.called = true; return value }
+  next.called = false
   try {
     return await handler.run(api, e, next)
   } catch (err) {
     if (!handler.fail) throw err
+    next.error = { kind: err.hookTimeout ? "timeout" : "throw", message: err.message }
     return handler.fail(api, e, next)
   }
 }
@@ -112,25 +114,66 @@ const event = { door: "tool-result", message: { content: [
 for (const door of ["command", "note", "queue", "tool-result", "notice", "response", "prompt"]) {
   const [tool] = (await fire("session.append", {...event, door})).message.content
   assert.equal(tool.content[0].text, "check")
-  assert.match(tool.content[1].text, /withheld/)
+  names(tool.content[1].text, "this content format cannot be checked")
 }
-for (const failure of [
-  () => { throw Error("timeout") }, () => ({ exitCode: 1 }), () => ({ ...row(label)(), isStdoutTruncated: true }),
-  () => ({ exitCode: 0, stdout: "bad data" }), row(label, [], "changed"),
-]) {
+// A notice names the cause and never repeats checked text, an exception or a path.
+function names(notice, cause) {
+  assert.ok(notice.includes("Reason: " + cause + "."), notice)
+  assert.ok(/^[ -~]+$/.test(notice) && !notice.includes("/private/") && !notice.includes("undefined"), notice)
+}
+async function refusedFor(cause, failure) {
   output = failure
-  assert.ok((await fire("prompt.submit", prompt)).drop)
+  const { drop } = await fire("prompt.submit", prompt)
   const [tool] = (await fire("session.append", event)).message.content
   assert.equal(tool.tool_use_id, "id")
-  assert.match(tool.content, /withheld/)
-  assert.ok(!tool.content.includes(label))
+  assert.match(tool.content, /^\[Local privacy check failed\. Content withheld\. Reason: /)
+  assert.match(drop, /^Local privacy check failed\. Reason: /)
+  names(drop, cause)
+  names(tool.content, cause)
 }
+const exit = exitCode => () => ({ exitCode, stdout: label, stderr: label + " /private/words.txt" })
+const timedOut = "the privacy check timed out or the filter could not start"
+const tooLarge = "the content is too large or has too many parts for one check"
+const changed = "the private dictionary changed during this session"
+for (const [cause, failure] of [
+  [timedOut, () => { throw Error("timed out: " + label + " /private/filter.py") }],
+  [tooLarge, exit(10)],
+  [tooLarge, () => ({ ...row(label)(), isStdoutTruncated: true })],
+  [changed, exit(11)],
+  [changed, row(label, [], "changed")],
+  ["the private dictionary is missing, unreadable or invalid", exit(12)],
+  ["the filter engine, its queue or Docker failed or rejected the request", exit(13)],
+  ["unknown error", exit(1)],
+  ["unknown error", exit(99)],
+  ["unknown error", () => ({ exitCode: 0, stdout: label })],
+  ["unknown error", () => ({ exitCode: 0, stdout: "{}" })],
+]) await refusedFor(cause, failure)
+// Claude Code can also stop the hook itself.
+const submit = handlers.find(h => h.event === "prompt.submit")
+const { run } = submit
+submit.run = () => { throw Object.assign(Error(label), { hookTimeout: true }) }
+names((await fire("prompt.submit", prompt)).drop, timedOut)
+submit.run = run
+output = row("masked")
+names((await fire("prompt.submit", { ...prompt, isMeta: true })).drop, "sensitive text in a command or automatic message cannot be masked")
+const people = Array.from({ length: 4097 }, (_, i) => String.fromCodePoint(0x4e00 + i))
+const tags = people.map((_, i) => b.replace("bbb", [i >> 10, i >> 5, i].map(n => "abcdefghijklmnopqrstuvwxyz234567"[n & 31]).join("")))
+output = row(tags.join(""), tags.map((tag, i) => [tag, i, 1]))
+names((await fire("prompt.submit", { text: people.join("") })).drop, "this session has too many display labels, use /clear")
+
+output = exit(10)
 const ctx = await fire("prompt.context", input)
 assert.deepEqual(ctx.instructionFiles, [])
-assert.match(ctx.blocks[0].text, /withheld/)
+names(ctx.blocks[0].text, tooLarge)
+assert.ok(!JSON.stringify(ctx).includes(label))
 output = row("check")
 assert.match((await fire("command.run", {command:"privacy"})).text, /unavailable/)
-assert.ok((await fire("prompt.submit", prompt)).drop)
+names((await fire("command.run", {command:"privacy"})).text, tooLarge)
+await refusedFor("an earlier context scan failed, " + tooLarge, output)
+await fire("session.end", {reason:"clear"})
+output = exit(13)
+assert.deepEqual(await fire("prompt.compose", {sections}), {sections:[]})
+await refusedFor("an earlier context scan failed, the filter engine, its queue or Docker failed or rejected the request", row("check"))
 await fire("session.end", {reason:"clear"})
 assert.equal(await display(a), a)
 output = row("🚲" + b, [[b, 1, 4]])

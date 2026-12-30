@@ -1,26 +1,59 @@
 // This module only restores known dictionary labels while drawing a reply.
 // Never rewrite a tool argument or the stored response with the original.
-const withheld = "[Local privacy check failed. Content withheld.]"
-const refused = { drop: "Local privacy check failed. Check /privacy and restart after changing the dictionary." }
+// Fixed wording only, because the model can read it. Never add exception text,
+// checked content, dictionary entries or paths.
+const reasons = {
+  start: "the privacy check timed out or the filter could not start",
+  size: "the content is too large or has too many parts for one check",
+  changed: "the private dictionary changed during this session",
+  dictionary: "the private dictionary is missing, unreadable or invalid",
+  engine: "the filter engine, its queue or Docker failed or rejected the request",
+  labels: "this session has too many display labels, use /clear",
+  format: "this content format cannot be checked",
+  command: "sensitive text in a command or automatic message cannot be masked",
+  unknown: "unknown error",
+}
+for (const [key, text] of Object.entries(reasons)) reasons["context-" + key] = "an earlier context scan failed, " + text
+// Exit codes of filter.py. Any other code is an unknown error.
+const exits = { 10: "size", 11: "changed", 12: "dictionary", 13: "engine" }
+const withheld = key => "[Local privacy check failed. Content withheld. Reason: " + reasons[key] + ".]"
+const refused = key => ({ drop: "Local privacy check failed. Reason: " + reasons[key] +
+  ". Check /privacy and restart after changing the dictionary." })
 const token = /\{\{TEMP_[a-z2-7]{16}\}\}/g
 
 function newSession(dictionary) {
   return { aliases: new Map(), labels: new Map(), dictionary }
 }
 
+// The message is only a lookup key. An unlisted one may quote private text.
+function reason(next) {
+  const { kind, message } = next.error || {}
+  if (kind === "timeout") return "start"
+  return Object.hasOwn(reasons, message) ? message : "unknown"
+}
+
 async function local($, input) {
-  const result = await $.process.run(["python3", "-IB", $.plugin.root + "/filter.py"], {
-    stdin: JSON.stringify(input), timeoutMs: 25000,
-  })
-  if (result.exitCode !== 0 || result.isStdoutTruncated) throw Error("filter unavailable")
+  let result
+  try {
+    // Total time for one call. maxWait in service.go allows the same time for queueing alone.
+    result = await $.process.run(["python3", "-IB", $.plugin.root + "/filter.py"], {
+      stdin: JSON.stringify(input), timeoutMs: 120000,
+    })
+  } catch {
+    // Claude Code rejects both a timeout and a failed start, without a stable way to tell them apart.
+    throw Error("start")
+  }
+  if (result.exitCode !== 0) throw Error(exits[result.exitCode] || "unknown")
+  if (result.isStdoutTruncated) throw Error("size")
   return JSON.parse(result.stdout)
 }
 
 async function filter($, state, texts, model = true) {
-  if (state.contextFailed) throw Error("context check failed")
+  if (state.contextFailed) throw Error("context-" + state.contextFailed)
   const { dictionary, rows } = await local($, { texts, model, dictionary: state.dictionary })
-  if (typeof dictionary !== "string" || !Array.isArray(rows) || rows.length !== texts.length ||
-      (state.dictionary !== undefined && state.dictionary !== dictionary)) throw Error("invalid filter state")
+  if (typeof dictionary !== "string" || !Array.isArray(rows) || rows.length !== texts.length)
+    throw Error("invalid filter state")
+  if (state.dictionary !== undefined && state.dictionary !== dictionary) throw Error("changed")
   state.dictionary = dictionary
   const output = rows.map(([text, spans], i) => {
     if (typeof text !== "string" || (!text.trim() && texts[i].trim())) throw Error("invalid text")
@@ -32,7 +65,7 @@ async function filter($, state, texts, model = true) {
           !value || start + length > chars.length || !/^\{\{TEMP_[a-z2-7]{16}\}\}$/.test(tag) ||
           !text.includes(tag) || texts[i].includes(tag) || state.labels.has(tag)) throw Error("invalid label")
       if (!state.aliases.has(value)) {
-        if (state.aliases.size >= 4096) throw Error("session limit")
+        if (state.aliases.size >= 4096) throw Error("labels")
         state.aliases.set(value, tag)
         state.labels.set(tag, value)
       }
@@ -46,29 +79,29 @@ async function filter($, state, texts, model = true) {
 // Modify only API text blocks, preserving tool IDs and other pinned fields.
 // A failed scan replaces the whole visible text with a constant.
 function rewrite(blocks, transform) {
-  if (!Array.isArray(blocks) || !blocks.length) return [{ type: "text", text: withheld }]
+  if (!Array.isArray(blocks) || !blocks.length) return [{ type: "text", text: withheld("format") }]
   return blocks.flatMap(block => {
-    if (!block || typeof block.type !== "string") return [{ type: "text", text: withheld }]
+    if (!block || typeof block.type !== "string") return [{ type: "text", text: withheld("format") }]
     if (block.type === "text") return [{ ...block, text: transform(block.text) }]
     if (block.type === "tool_result") {
       const parts = block.content
       const content = typeof parts === "string" ? transform(parts)
-        : Array.isArray(parts) ? rewrite(parts, transform) : withheld
+        : Array.isArray(parts) ? rewrite(parts, transform) : withheld("format")
       return [{ ...block, content }]
     }
-    if (["image", "document", "audio"].includes(block.type)) return [{ type: "text", text: withheld }]
+    if (["image", "document", "audio"].includes(block.type)) return [{ type: "text", text: withheld("format") }]
     return [block]
   })
 }
 
 // Adapted from claude-code-redact scrub.ts (MIT). Drop unscanned nested payloads as a unit.
-function withhold(blocks) {
-  if (!Array.isArray(blocks) || !blocks.length) return [{ type: "text", text: withheld }]
+function withhold(blocks, key) {
+  if (!Array.isArray(blocks) || !blocks.length) return [{ type: "text", text: withheld(key) }]
   return blocks.map(block => {
     if (!block || typeof block.type !== "string" || ["image", "document", "audio"].includes(block.type))
-      return { type: "text", text: withheld }
-    if (block.type === 'text') return { ...block, text: withheld }
-    if (block.type === 'tool_result') return { ...block, content: withheld }
+      return { type: "text", text: withheld("format") }
+    if (block.type === 'text') return { ...block, text: withheld(key) }
+    if (block.type === 'tool_result') return { ...block, content: withheld(key) }
     return block
   })
 }
@@ -105,7 +138,7 @@ export function register(on) {
     return next(e)
   })
   on("command.run", { command: "privacy" }, async ($, e) => {
-    if (state.contextFailed) return { text: "APG unavailable. Context scan failed. Check instruction file sizes and restart.", isTextDisplayOnly: true }
+    if (state.contextFailed) return { text: "APG unavailable. Context scan failed. Reason: " + reasons[state.contextFailed] + ". Fix it and restart.", isTextDisplayOnly: true }
     try {
       await filter($, state, ["APG local check"])
       return { text: "APG ready · " + (state.dictionary ? "dictionary loaded" : "no private dictionary") +
@@ -140,9 +173,9 @@ export function register(on) {
   on("prompt.submit", async ($, e, next) => {
     if (e.attachments?.length) return { drop: "Attachments withheld. Review a masked copy separately." }
     const [text, ...context] = await filter($, state, [e.text, ...(e.context || [])])
-    if ((e.command || e.isMeta) && text !== e.text) return refused
+    if ((e.command || e.isMeta) && text !== e.text) return refused("command")
     return next({ ...e, text, ...(context.length ? { context } : {}) })
-  }).catch(($, e, next) => next.called ? next(e) : refused)
+  }).catch(($, e, next) => next.called ? next(e) : refused(reason(next)))
 
   on("prompt.context", async ($, e, next) => {
     // A directory change may send the files even when block edits are ignored.
@@ -155,8 +188,9 @@ export function register(on) {
     return next({ ...e, blocks, ...(files.length ? { instructionFiles } : {}) })
   }).catch(($, e, next) => {
     if (next.called) return next(e)
-    state.contextFailed = true
-    return { instructionFiles: [], blocks: e.blocks.map(b => ({ ...b, text: withheld })) }
+    const key = reason(next)
+    state.contextFailed ||= key
+    return { instructionFiles: [], blocks: e.blocks.map(b => ({ ...b, text: withheld(key) })) }
   })
 
   on("prompt.compose", async ($, e, next) => {
@@ -164,8 +198,8 @@ export function register(on) {
     if (!sections.length) return { sections }
     const safe = await filter($, state, sections.map(s => s.text), false)
     return { sections: sections.map((s, i) => ({ ...s, text: safe[i] })) }
-  }).catch(() => {
-    state.contextFailed = true
+  }).catch(($, e, next) => {
+    state.contextFailed ||= reason(next)
     return { sections: [] }
   })
 
@@ -214,7 +248,7 @@ export function register(on) {
       return next({ ...e, message: { ...e.message, content } })
     }).catch(($, e, next) => {
       if (next.called) return next(e)
-      return next({ ...e, message: { ...e.message, content: withhold(e.message?.content) } })
+      return next({ ...e, message: { ...e.message, content: withhold(e.message?.content, reason(next)) } })
     })
   on("ui.render", { component: "AssistantMessage" }, ($, e, next) => {
     if (shared || e.surface !== "terminal" || !state.labels.size || !e.props.text.includes("{{TEMP_")) return next(e)

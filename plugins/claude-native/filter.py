@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,14 +21,26 @@ LABEL = re.compile(r"[\w ·-]{1,128}")
 TOKEN = re.compile(r"\{\{TEMP_[a-z2-7]{16}\}\}")
 TERM = re.compile(r"\{\{TERM_[a-z2-7]{8}\}\}")
 engine = runpy.run_path(str(ROOT / "privacy"))
+# Exit codes that hooks/register.js turns into fixed text. Any other failure exits with 1.
+SIZE, CHANGED, DICTIONARY, ENGINE = 10, 11, 12, 13
+
+
+class Refused(Exception):
+    def __init__(self, code):
+        self.code = code
 
 
 def dictionary():
     if not os.path.lexists(WORD):
         if os.environ.get("APG_REQUIRE_WORDS") == "1":
-            raise ValueError
+            raise Refused(DICTIONARY)
         return b""
-    return engine["read_input"](WORD, 256 << 10)
+    try:
+        data = engine["read_input"](WORD, 256 << 10)
+        data.decode("utf-8-sig")
+        return data
+    except (OSError, UnicodeDecodeError, SystemExit):
+        raise Refused(DICTIONARY)
 
 
 def issue_labels(raw, text, hits, words):
@@ -71,13 +84,17 @@ def handle(obj):
     data = dictionary()
     signature = hashlib.sha256(data).hexdigest() if data else ""
     if obj.get("dictionary", signature) != signature:
-        raise ValueError
+        raise Refused(CHANGED)
     def scan(texts, model):
         if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
             raise ValueError
-        rows = engine["native_rows"](texts, data, model=model)
+        try:
+            rows = engine["native_rows"](texts, data, model=model)
+        except (OSError, EOFError, ValueError, subprocess.SubprocessError, SystemExit) as error:
+            # Compare with one fixed worker reply. Never pass the message on.
+            raise Refused(DICTIONARY if str(error) == "invalid dictionary" else ENGINE)
         if data != dictionary():
-            raise ValueError
+            raise Refused(CHANGED)
         return rows
 
     if "audit" in obj:
@@ -100,9 +117,10 @@ def handle(obj):
     model = obj.get("model", True)
     limit = LIMIT if model else 512 << 10
     texts = obj["texts"]
-    if (type(model) is not bool or not isinstance(texts, list) or len(texts) > 128
-            or sum(len(t.encode()) for t in texts) > limit):
+    if type(model) is not bool or not isinstance(texts, list):
         raise ValueError
+    if len(texts) > 128 or sum(len(t.encode()) for t in texts) > limit:
+        raise Refused(SIZE)
     words = {s.strip().casefold() for s in data.decode("utf-8-sig").splitlines()
              if s.strip() and not s.lstrip().startswith("#")}
     results = scan(texts, model)
@@ -116,7 +134,7 @@ def main():
         return
     payload = sys.stdin.buffer.read((2 << 20) + 1)
     if len(payload) > 2 << 20:
-        raise ValueError
+        raise Refused(SIZE)
     print(json.dumps(handle(json.loads(payload)), ensure_ascii=False))
 
 
@@ -124,5 +142,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except (Exception, SystemExit):
-        sys.exit("Local privacy check failed.")
+    except (Exception, SystemExit) as error:
+        print("Local privacy check failed.", file=sys.stderr)
+        sys.exit(error.code if isinstance(error, Refused) else 1)
