@@ -250,6 +250,17 @@ def read_input(path, limit):
     return data
 
 
+def default_words():
+    # os.path.lexists() is also false without permission. That must not mean "no dictionary".
+    try:
+        WORDS.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        fail("Cannot access the private dictionary.")
+    return WORDS
+
+
 def native_rows(texts, words, *, model):
     """Local only. Use the very same pinned worker as text preview."""
     data = json.dumps({"texts": texts, "model": model}, ensure_ascii=False).encode()
@@ -318,7 +329,7 @@ def main():
         p.error("cover does not use a dictionary")
     words = b""
     if args.action != "cover" and not args.no_words:
-        source = args.words or (WORDS if os.path.lexists(WORDS) else None)
+        source = args.words or default_words()
         if source:
             words = read_input(source, MAX_WORDS)
         else:

@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -34,6 +35,14 @@ def check_native_labels(native, home, words):
             content, spans = scan(tag + " 青柠")
             assert not spans and "青柠" not in content and "{{TERM_" in content
 
+        # An unexpected bug must not be reported as an engine failure.
+        with patch.dict(helper["engine"], {"native_rows": Mock(side_effect=KeyError)}):
+            try:
+                scan("x")
+            except KeyError:
+                pass
+            else:
+                raise AssertionError("accepted a failed scan")
         raw = "\ue000 {{TEMP_abcdefghijklmnop}} 🚲 青柠松塔 青柠松塔 user@training-sample.dev"
         engine = helper["engine"]
         with patch.dict(engine, {"native_rows": Mock(
@@ -179,12 +188,13 @@ else:
         print("PASS native launch stops on rejected or missing plugin, old CLI and disabled hooks")
         check_native_labels(native, home, words)
         env = dict(os.environ, HOME=str(home))
-        def bridge(obj, ok=True):
-            proc = subprocess.run([sys.executable, "-IB", native / "filter.py"], env=env, cwd=home,
+        def bridge(obj, code=0, **extra):
+            proc = subprocess.run([sys.executable, "-IB", native / "filter.py"], env={**env, **extra}, cwd=home,
                                   input=json.dumps(obj).encode(), capture_output=True, timeout=40)
-            assert (proc.returncode == 0) == ok
+            assert proc.returncode == code, (proc.returncode, code)
+            assert not code or proc.stderr == b"Local privacy check failed.\n"
             assert b"training-sample.dev" not in proc.stdout + proc.stderr and b"private-value" not in proc.stdout
-            if ok:
+            if not code:
                 return json.loads(proc.stdout)
             assert not proc.stdout
         words.write_text("测试词甲\n测试词\nabc-portal\n")
@@ -207,8 +217,23 @@ else:
         assert bridge({"mention":str(other)})["allowed"]
         large = "x"*70000
         assert bridge({"texts":[large],"model":False})["rows"][0][0] == large
-        bridge({"texts":["a"*65537]}, ok=False)
-        bridge({"texts":["x"],"dictionary":"changed"}, ok=False)
+        # hooks/register.js maps these exit codes to the reason in the notice.
+        bridge({"texts":["a"*65537]}, code=10)
+        bridge({"texts":["x"]*129}, code=10)
+        bridge({"texts":["x"*(3 << 20)]}, code=10)
+        bridge({"texts":["x"],"dictionary":"changed"}, code=11)
+        words.rename(home / "removed")
+        bridge({"texts":["x"]}, code=12, APG_REQUIRE_WORDS="1")
+        for invalid in ("# comments only\n".encode(), "测试词甲".encode("gbk")):
+            words.write_bytes(invalid)
+            bridge({"texts":["x"]}, code=12)
+        (home / "removed").replace(words)
+        bridge({"texts":["\0"]}, code=13)
+        bridge({"texts":[1]}, code=1)
+        # A notice stays in the history. If the rules flagged it, every later step would stop.
+        notices = re.findall(r'^  \w+: "(.+)",$', module.read_text(), re.M)
+        assert notices and bridge({"audit":["[Local privacy check failed. Content withheld. Reason: " + text + ".]"
+                                            for text in notices]})["allowed"]
         print("PASS native dictionary offsets, overlap, one-way credentials and limit checks")
         words.write_text("temp\n邮箱\n")
         text, spans = bridge({"texts":["TEMP user@training-sample.dev"]})["rows"][0]
@@ -224,6 +249,19 @@ else:
         for private in ("测试词甲", "user@training-sample.dev"):
             assert not bridge({"audit":[reminder+" "+private]})["allowed"]
         run("claude", "--native", "--append-system-prompt", "private", ok=False)
+        # Without access to its folder the dictionary looks missing. That must stop every entry point.
+        def refused(*command, data):
+            return subprocess.run(command, env=env, cwd=home, input=data, capture_output=True, timeout=40)
+        prompt = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "测试词甲"}).encode()
+        words.parent.chmod(0)
+        try:
+            bridge({"texts":["测试词甲"]}, code=12)
+            assert b'"decision": "block"' in refused(sys.executable, "-I", app / "plugins/claude-code/guard.py", "hook", data=prompt).stdout
+            assert refused(app / "privacy", "text", data="测试词甲".encode()).returncode
+            run("claude", ok=False)
+            run("claude", "--native", ok=False)
+        finally:
+            words.parent.chmod(0o700)
         words.unlink()
         words.symlink_to(home / "missing")
         run("claude", ok=False)
@@ -232,6 +270,7 @@ else:
         try:
             run("codex", ok=False)
             run("claude", "--native", ok=False)
+            bridge({"texts":["x"]}, code=13)
         finally:
             (app / "missing-image").rename(app / ".cache" / ("image-" + rev))
         print("PASS broken dictionary and missing filter prevent dispatch")

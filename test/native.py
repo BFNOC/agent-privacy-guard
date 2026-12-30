@@ -116,7 +116,7 @@ def exercise():
         send(fd, "/compact 青柠松塔", "refused command arguments")
         assert len(calls) == before
         dictionary.rename(home / "removed")
-        send(fd, "third-apg 青柠松塔", "Local privacy check failed")
+        send(fd, "third-apg 青柠松塔", "Reason: the private dictionary is missing")
         assert len(calls) == before
         print("PASS dictionary removal stops the next turn", flush=True)
         for file in (home / ".claude").rglob("*.jsonl"):

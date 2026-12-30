@@ -6,12 +6,15 @@ import os
 import runpy
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parent
 WORDS = Path.home() / ".config/claude-text-guard/words.txt"
+# Answer before the 120 second limit in hooks.json. Past it Claude Code uses the unfiltered text.
+DEADLINE = 110
 MEDIA = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff", ".pdf"}
 # The school rule is deliberately bounded. Prefer explicit terms for short names.
 RULES = (
@@ -36,6 +39,15 @@ NAMES = (
 BUILTINS = [(label, re.compile(pattern)) for label, pattern in RULES]
 PERSONAL = [(label, re.compile(pattern)) for label, pattern in NAMES]
 INTRO = re.compile(r"^(?:请|帮我|麻烦|核对|检查|查一下|导入|处理|把|将|比较|给|和|与|及|发给|通知)+")
+
+
+def present(path):
+    # os.path.lexists() is also false without permission. That must not mean "no dictionary".
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def terms(path=WORDS):
@@ -82,7 +94,7 @@ def selected_masker(*, model=True):
             ROOT.parent.name == "plugins" and (base / "magpie.lock.json").is_file()):
         return Masker()
     engine = runpy.run_path(str(base / "privacy"))
-    words = engine["read_input"](WORDS, 256 << 10) if os.path.lexists(WORDS) else b""
+    words = engine["read_input"](WORDS, 256 << 10) if present(WORDS) else b""
     if not words and os.environ.get("APG_REQUIRE_WORDS") == "1":
         raise ValueError
 
@@ -119,6 +131,10 @@ def hook(event):
         return {}
     if kind != "PostToolUse":
         raise ValueError
+    return tool_output(event, masker.mask)
+
+
+def tool_output(event, change):
     name = event["tool_name"]
     result = event["tool_response"]
     if not isinstance(result, dict):
@@ -131,15 +147,36 @@ def hook(event):
         result = {**result, "file": dict(result["file"])}
         if not isinstance(result["file"].get(key), str):
             raise ValueError("Invalid Read response")
-        result["file"][key] = masker.mask(result["file"][key])
+        result["file"][key] = change(result["file"][key])
     elif name in ("Bash", "Grep"):
         fields = ("stdout", "stderr") if name == "Bash" else ("content",)
         for k in fields:
             if isinstance(result.get(k), str):
-                result[k] = masker.mask(result[k])
+                result[k] = change(result[k])
     if before != result:
-        return {"hookSpecificOutput": {"hookEventName": kind, "updatedToolOutput": result}}
+        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": result}}
     return {}
+
+
+def withheld(error):
+    # Fixed wording only, because the model can read it.
+    return "[本地隐私检查" + ("超时" if isinstance(error, TimeoutError) else "失败") + "，内容已扣下。请缩小范围后重试。]"
+
+
+def failed(event, error):
+    # Claude Code goes on with the original after a failed hook, so always replace or block it.
+    try:
+        if event["hook_event_name"] == "UserPromptSubmit":
+            return block(withheld(error))
+        if event["hook_event_name"] == "PostToolUse":
+            return tool_output(event, lambda text: withheld(error) if text else text)
+    except Exception:
+        pass
+    return {"continue": False, "stopReason": "本地隐私检查异常，已请求终止。"}
+
+
+def expired(*_):
+    raise TimeoutError
 
 
 def chat():
@@ -177,18 +214,25 @@ def main():
     parser = argparse.ArgumentParser(description="本机文本脱敏。preview 离线预览，chat 启动 Claude Code 文字对话。")
     parser.add_argument("mode", choices=["preview", "chat", "hook"])
     mode = parser.parse_args().mode
+    event = {}
     try:
         if mode == "hook":
-            print(json.dumps(hook(json.load(sys.stdin)), ensure_ascii=False))
+            signal.signal(signal.SIGALRM, expired)
+            signal.alarm(DEADLINE)
+            event = json.load(sys.stdin)
+            answer = hook(event)
+            signal.alarm(0)
+            print(json.dumps(answer, ensure_ascii=False))
         elif mode == "preview":
             sys.stdout.write(selected_masker().mask(sys.stdin.read()))
         else:
             return chat()
     except KeyboardInterrupt:
         return 130
-    except (Exception, SystemExit):
+    except (Exception, SystemExit) as error:
         if mode == "hook":
-            print(json.dumps({"continue": False, "stopReason": "本地隐私检查异常，已请求终止。"}))
+            signal.alarm(0)
+            print(json.dumps(failed(event, error), ensure_ascii=False))
         else:
             print("本地过滤或启动失败，已停止。请检查词表、Python 和 Claude Code。", file=sys.stderr)
         return 1 if mode != "hook" else 0

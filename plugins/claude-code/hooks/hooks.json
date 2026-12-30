@@ -1,7 +1,7 @@
 {
   "hooks": {
     "UserPromptSubmit": [{
-      "hooks": [{"type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/guard.py\" hook", "timeout": 10}]
+      "hooks": [{"type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/guard.py\" hook", "timeout": 120}]
     }],
     "PreToolUse": [{
       "matcher": "^Read$",
@@ -9,7 +9,7 @@
     }],
     "PostToolUse": [{
       "matcher": "^(Read|Bash|Grep)$",
-      "hooks": [{"type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/guard.py\" hook", "timeout": 10}]
+      "hooks": [{"type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/guard.py\" hook", "timeout": 120}]
     }]
   }
 }
