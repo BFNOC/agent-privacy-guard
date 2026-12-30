@@ -224,7 +224,8 @@ export function register(on) {
           if (typeof b.content === "string") texts.push(b.content)
           else inspect(b.content || [])
         }
-        if (b.type === "tool_use") texts.push(JSON.stringify(b.input))
+        // Skip tool_use: the model wrote it, so the provider has it. It cannot be masked here, and one
+        // false match, such as a decorator read as an email address, would stop every later step.
         if (["image", "document", "audio"].includes(b.type)) throw Error("unscanned media")
       }
     }
