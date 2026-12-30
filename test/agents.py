@@ -249,6 +249,19 @@ else:
         for private in ("测试词甲", "user@training-sample.dev"):
             assert not bridge({"audit":[reminder+" "+private]})["allowed"]
         run("claude", "--native", "--append-system-prompt", "private", ok=False)
+        # Without access to its folder the dictionary looks missing. That must stop every entry point.
+        def refused(*command, data):
+            return subprocess.run(command, env=env, cwd=home, input=data, capture_output=True, timeout=40)
+        prompt = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "测试词甲"}).encode()
+        words.parent.chmod(0)
+        try:
+            bridge({"texts":["测试词甲"]}, code=12)
+            assert b'"continue": false' in refused(sys.executable, "-I", app / "plugins/claude-code/guard.py", "hook", data=prompt).stdout
+            assert refused(app / "privacy", "text", data="测试词甲".encode()).returncode
+            run("claude", ok=False)
+            run("claude", "--native", ok=False)
+        finally:
+            words.parent.chmod(0o700)
         words.unlink()
         words.symlink_to(home / "missing")
         run("claude", ok=False)

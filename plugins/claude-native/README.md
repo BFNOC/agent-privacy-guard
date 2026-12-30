@@ -4,7 +4,7 @@ Run `./privacy agent claude --native` from the [full project](../../README.md#cl
 
 ## Check the dictionary
 
-1. Put fictional names in `~/.config/claude-text-guard/words.txt` outside the workspace. Use a regular UTF-8 file, at most 256 KiB, with **1–4096 entries**. Each nonblank, noncomment line counts, including duplicates. Use `#` for comments. Symbolic links, empty files and comments-only files fail validation.
+1. Put fictional names in `~/.config/claude-text-guard/words.txt` outside the workspace. Use a regular UTF-8 file, at most 256 KiB, with **1–4096 entries**. Each nonblank, noncomment line counts, including duplicates. Use `#` for comments. Symbolic links, empty files, comments-only files and files or folders without access permission fail validation.
 2. Run `/privacy` before entering private text. Expect `APG ready · dictionary loaded`. If the command is missing or the check fails, exit. Without a dictionary, only built-in rules and the model apply. Restart after changing the file.
 3. Try `I am CitrusTower` with `CitrusTower` in the dictionary. An ordinary prompt can become `I am {{TEMP_abcdefghijklmnop}}`. The reply can show the original name locally if the assistant echoes the exact label. `./privacy agent claude --preview` uses the same detector, with one-way labels, and cannot test display restoration.
 

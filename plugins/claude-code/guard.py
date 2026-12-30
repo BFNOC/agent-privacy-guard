@@ -38,6 +38,15 @@ PERSONAL = [(label, re.compile(pattern)) for label, pattern in NAMES]
 INTRO = re.compile(r"^(?:请|帮我|麻烦|核对|检查|查一下|导入|处理|把|将|比较|给|和|与|及|发给|通知)+")
 
 
+def present(path):
+    # os.path.lexists() is also false without permission. That must not mean "no dictionary".
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def terms(path=WORDS):
     try:
         data = path.read_text(encoding="utf-8-sig")
@@ -82,7 +91,7 @@ def selected_masker(*, model=True):
             ROOT.parent.name == "plugins" and (base / "magpie.lock.json").is_file()):
         return Masker()
     engine = runpy.run_path(str(base / "privacy"))
-    words = engine["read_input"](WORDS, 256 << 10) if os.path.lexists(WORDS) else b""
+    words = engine["read_input"](WORDS, 256 << 10) if present(WORDS) else b""
     if not words and os.environ.get("APG_REQUIRE_WORDS") == "1":
         raise ValueError
 

@@ -31,11 +31,11 @@ class Refused(Exception):
 
 
 def dictionary():
-    if not os.path.lexists(WORD):
-        if os.environ.get("APG_REQUIRE_WORDS") == "1":
-            raise Refused(DICTIONARY)
-        return b""
     try:
+        if not guard.present(WORD):
+            if os.environ.get("APG_REQUIRE_WORDS") == "1":
+                raise Refused(DICTIONARY)
+            return b""
         data = engine["read_input"](WORD, 256 << 10)
         data.decode("utf-8-sig")
         return data

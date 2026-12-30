@@ -27,14 +27,17 @@ class Filter:
         self.words = words or guard.WORDS
         if words is not None and not words.is_file():
             raise SystemExit("Dictionary not found.")
-        if self.words.is_symlink() or (self.words.exists() and
-                (not self.words.is_file() or self.words.stat().st_size > 262144)):
+        try:
+            found = guard.present(self.words)
+        except OSError:
+            raise SystemExit("Cannot access the private dictionary.")
+        if found and (self.words.is_symlink() or not self.words.is_file() or self.words.stat().st_size > 262144):
             raise SystemExit("Invalid private dictionary.")
         # Older Hub launchers clear this between exports. No plaintext, labels
         # or mappings are retained by the adapter.
         self.masker = SimpleNamespace(cache={})
-        self.dictionary = ["-w", self.words] if self.words.exists() else ["--no-words"]
-        if not self.words.exists():
+        self.dictionary = ["-w", self.words] if found else ["--no-words"]
+        if not found:
             print("No private dictionary. Names and places may be missed.", file=sys.stderr)
 
     def text(self, text):
