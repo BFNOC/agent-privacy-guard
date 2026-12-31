@@ -20,7 +20,55 @@ The full installation uses the local Magpie detector and the Chinese rule pack. 
 | `session.append` | Check visible text and nested tool results. Withhold unscanned results on failure and state the reason. The engine can retain additional fields in local records. |
 | `turn.step` | Check the API message view with local rules before each model step. Tool arguments are not checked. Unreadable messages, visible media, detected raw terms or an oversized helper request (about 2 MiB of JSON) can stop the step. Use `/clear` to start clean. |
 | `tool.call` | Refuse unresolved privacy labels in Write, Edit, MultiEdit and NotebookEdit. Other tools, including shell commands, can still write labels. |
+| `tool.run` | After Claude's permission check, handle terminal-approved SSH commands and named local tasks enabled by `--tasks PROFILE`. |
 | `ui.render` | Restore known dictionary labels only in ordinary local terminal assistant replies. No restoration in commands, files or stored history. An attached client disables display restoration for this process. |
+
+## SSH tasks
+
+Start `./privacy agent claude --native` from a local Linux terminal. Check `/privacy` for `SSH ready`. This feature needs `/usr/bin/ssh`, `/usr/bin/python3` and the executable `ssh_task.py` included with the Mod. It is unavailable in piped, shared and subagent sessions. Launch Claude directly or through an `exec` wrapper. The broker verifies the invoking process and allows a `/bin/sh` intermediary for terminal approval only. The launcher starts a local broker automatically. No task profile or network listener is needed.
+
+1. Verify the host key independently and save it in `~/.ssh/known_hosts`. Use a full IP address or DNS name, an account name and an absolute remote working directory. Only this user file is consulted. Unknown or changed host keys prevent login. A hostname masked by the dictionary cannot be used as a target. The client ignores SSH configuration files, aliases, jump hosts and existing multiplexed sessions. Agent forwarding and port forwarding are disabled.
+2. Ask Claude to “Use ssh_task on 192.0.2.10 as demo in /srv/app. Check docker compose ps, then docker compose logs --tail 5. Propose both up front.” The provider sees the target and arguments. **Keep passwords out of prompts and commands.** A one-way password mask cannot be used to log in. The tool never restores secrets in Bash.
+3. Claude checks permission for `mcp__agent-privacy-guard__ssh_task`. If offered, remembering permission for this tool in a trusted project leaves the separate local approval in place. Review the target, port, directory and full command list when the terminal changes hands. Enter a password only at the local hidden prompt marked `SSH 密码`. Blank input declines. The approval ticket expires after two minutes. Finish the input line or press Ctrl+C to return control to Claude.
+
+| Password | Public key | Scope |
+|---|---|---|
+| `1` | `k1` | Run only the first command once. |
+| `60` | `k60` | Run the first command. Allow any listed command, in any order and any number of times, for 60 minutes. |
+
+Claude supplies an argument array in `argv` and up to seven more arrays in `also`. Only `argv` runs on this call. Each call starts a fresh, noninteractive SSH connection, changes to the reviewed directory and executes the quoted arguments via the account's POSIX shell. No shell state carries over. Use printable ASCII arguments, up to 32 per command and 320 characters after quoting. Use an absolute directory of up to 181 characters with ASCII letters, digits, underscores, dots, slashes, plus signs or hyphens. Avoid repeated slashes and dot segments. Key mode uses default identities or the local SSH agent without prompting for a passphrase. Password mode requires OpenSSH with `SSH_ASKPASS_REQUIRE` support (use 8.4 or later) and accepts 1–512 UTF-8 bytes on one line. A one-use askpass helper provides it to the SSH client. Keyboard-interactive login is unsupported.
+
+`/privacy` shows `SSH authorized` while a reusable approval is active. The broker keeps one approval in memory. A change of host, port, user or directory, or any unlisted command or argument, requires a fresh decision. Declining preserves the old grant. Approving replaces it, even for a single use. A failed preflight or exit code 255 clears the grant. This code may also come from the remote command. Use `/ssh-revoke` to block future calls. If the broker cannot confirm revocation, SSH stays blocked. Retry after the task finishes or exit Claude. Exit or a client attachment ends broker access. `/clear` discards all credentials and keeps SSH available for fresh approvals once the broker confirms the reset.
+
+The broker checks the filter before starting SSH, masks exact password matches in combined output and scans the result locally. It withholds invalid UTF-8 and output over 64 KiB. An approval must be valid when the command starts. Each command has a separate five-minute runtime limit. The broker admits one task at a time. Check remote state before retrying an interrupted call. Disconnecting, revoking permission or losing output cannot undo remote changes.
+
+**Review every listed command and trust the remote account.** The working directory does not confine programs. Scripts, shell interpreters, builds and deployments can change between calls, access files elsewhere and send data over the network. Only use trusted local software and servers. This feature does not protect against malicious processes running as your user, modified helpers, other tools, terminal recording or a server that logs passwords. Encoded or split credentials can evade output filtering.
+
+## Local development tasks
+
+This opt-in Linux feature uses one tool for all configured tasks. Create a private regular file at `~/.config/agent-privacy-guard/tasks/dev.json`, outside the project, owned by you with no group or other permissions (recommended mode `600`). The file itself cannot be a symlink. Set `project` to the project's absolute path as printed by `pwd -P`.
+
+```json
+{
+  "project": "/home/me/projects/demo",
+  "tasks": {
+    "test": {"argv": ["pnpm", "test"], "secrets": ["DATABASE_URL", "API_KEY"], "timeout": 120},
+    "lint": {"argv": ["pnpm", "run", "lint"]}
+  }
+}
+```
+
+From that directory, run `/path/to/privacy agent claude --native --tasks dev`. The launcher reads the declared variables once and removes them from the environment before any Claude preflight. It asks for missing values with hidden terminal input. Piped sessions require the variables to be present. Keep values out of prompts, project files, the dictionary, arguments and this profile. The launcher does not load `.env` files or remove variables you did not declare. Avoid exporting credentials in shell startup files, which can restore them in a child shell.
+
+Check `/privacy` for `tasks: test, lint`. Ask Claude to “Use run_task to run test and explain failures.” The tool `mcp__agent-privacy-guard__run_task` exposes the names to the provider. Choose non-sensitive names. Claude's normal permissions apply. Only the task name crosses from the model into the broker. There are no command, argument, directory or environment overrides. Changes to the profile take effect on restart.
+
+- Profile and task names start with a lowercase ASCII letter and may contain lowercase letters, digits, hyphens and underscores, up to 48 characters. A profile allows 1–32 tasks and 64 different credential names. Each `argv` is a fixed array of strings. Use an absolute executable path or a command on a trusted absolute PATH. Executable scripts without a shebang run as files under `/bin/sh`. The broker never builds a shell command from tool input.
+- Each task inherits only `HOME`, `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE` and its declared variables. Use uppercase environment names up to 64 characters starting with a letter. The base names and prefixes `APG_`, `CLAUDE_`, `ANTHROPIC_`, `LD_` and `PYTHON` are reserved. Values must be nonempty and at most 4096 UTF-8 bytes. Standard input is closed. Timeout is 1–300 seconds, default 120.
+- The launcher passes values to a per-session broker through a pipe. It uses a Linux Unix socket, checks the caller's user and parent process, and pairs once with the Mod. A task may start for one hour after launch, including time spent suspended. Tasks already in progress can finish under their normal timeout. Exit, `/clear` or an attached client ends local task access. Restart to enable tasks again. There is no credential lookup tool. Prompts, shell arguments and one-way masks keep their existing behavior.
+- Output includes the exit code and combined stdout and stderr. The broker checks the filter before starting a task, masks exact values of current credentials in its output and scans it locally. Both raw output and the final result with the exit code are limited to 64 KiB. For noisy commands the broker drains and discards excess output while the process finishes. Invalid UTF-8, excess output, timeout and scan failure withhold output. Dictionary labels produced by the broker stay masked on screen. The host checks tool results again when adding them to the session.
+- Local tasks inherit a private file creation mask (`077`). Use foreground commands. The broker cleans up the process group even on successful completion. Detached processes are outside its control.
+
+**Trust the code that runs.** Tasks execute on the host with your user's permissions. Review project changes, scripts and dependencies before each approval, including edits the agent just made. Code can read the values and send them elsewhere. Encoded or split values, other tools, logs, detached processes, files and other processes under your account are outside this protection. Use short-lived, limited development credentials. This feature provides no sandbox or transparent SSH password handling.
 
 ## When a name stays masked
 
@@ -60,9 +108,9 @@ The API message view omits parts of the final request. In a local test, directly
 
 ## Regression cases and upstream projects
 
-From the repository root, run `node test/native.mjs` to check event handling. With the local filter ready, `python3 -I test/agents.py` checks a formerly misclassified label, user-supplied lookalikes and overlapping redactions. For the integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`.
+From the repository root, run `node test/native.mjs` to check event handling. Run `python3 -IB test/ssh_tasks.py` for SSH approval, expiration, hidden terminal input and askpass tests with a simulated SSH client. With the local filter ready, `python3 -I test/tasks.py` checks named development tasks and `python3 -I test/agents.py` checks a formerly misclassified label, user-supplied lookalikes and overlapping redactions. For the integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`.
 
-The integration test uses synthetic requests and a loopback server without external networking. It checks multi-turn display, an observer hook, `/clear`, dictionary loss, command arguments, Read, Bash and Grep. It pairs sensitive and clean examples for file mentions, resume and Write. It does not verify hosted services, remote clients or third-party memory plugins.
+The integration test uses synthetic requests and a loopback server without external networking. It checks multi-turn display, an observer hook, `/clear`, dictionary loss, command arguments, Read, Bash, Grep and `run_task`. It pairs sensitive and clean examples for file mentions, resume and Write. It does not verify hosted services, remote clients or third-party memory plugins.
 
 - [redact-restore](https://github.com/isandrel/redact-restore/blob/124869cc6cc2d3378db87a696b7d57bba4ed94d0/docs/SECURITY.md#L82-L101) documents stale mappings, unfiltered old messages, false positives in reminders and unresolved file edits. We check reminder text even when its prefix looks legitimate. The public Claude attribution address in a matching reminder is excluded from the final rule check. No stored reverse maps or tool restoration.
 - [claude-code-redact](https://github.com/karanb192/claude-code-redact/tree/66e80ae112323f0511a7b49c4524984cc1965a2f/plugins/redact/hooks) supplied the adapted failure handler and selected credential patterns. See [notices](../../THIRD_PARTY_NOTICES).

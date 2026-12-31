@@ -18,7 +18,7 @@ cp "$root"/.cache/image-* "$tmp/.cache/"
     cd "$root"
     cp --parents plugins/claude-{code,native}/{.claude-plugin/plugin.json,hooks/hooks.json} \
         plugins/claude-code/{guard.py,tests/loopback.py} \
-        plugins/claude-native/{filter.py,hooks/register.js} "$tmp/"
+        plugins/claude-native/{filter.py,tasks.py,ssh_task.py,hooks/register.js} "$tmp/"
 )
 cp "$root/adapters/agents.py" "$tmp/adapters/"
 if test -d "$root/.cache/models"; then ln -s "$root/.cache/models" "$tmp/.cache/models"; fi

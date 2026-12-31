@@ -113,36 +113,183 @@ function stopStep($, e) {
   return { index: e.index, turnId: e.turnId, stopReason: null, usage: null, toolUses: [], answer: "" }
 }
 
+// Scoped task requests only. The terminal helper and broker exchange the
+// password directly. Never put it in a tool argument or a Mod result.
+async function taskRequest($, request) {
+  const reply = await $.process.run(["python3", "-IB", $.plugin.root + "/tasks.py", "call"], {
+    stdin: JSON.stringify(request), timeoutMs: request.task || request.ssh || request.commit ? 550000 : 5000,
+  })
+  if (reply.exitCode !== 0 || reply.isStdoutTruncated) throw Error("task unavailable")
+  return JSON.parse(reply.stdout)
+}
+
+async function closeTasks($, broker) {
+  if (broker) {
+    try { await taskRequest($, { key: broker.key, close: true }) }
+    catch { $.ui.log("Could not confirm task shutdown. Exit Claude to end broker access.") }
+  }
+}
+
+async function taskStatus($, broker) {
+  if (!broker) return ""
+  try {
+    const status = await taskRequest($, { key: broker.key, status: true })
+    const local = broker.tasks.length ? (status.ready ? " · tasks: " + broker.tasks.join(", ") : " · tasks expired") : ""
+    const ssh = broker.blocked ? " · SSH blocked · retry /ssh-revoke" :
+      status.ssh === "authorized" ? " · SSH authorized · /ssh-revoke" : " · SSH ready"
+    return local + (broker.ssh ? ssh : "")
+  } catch {}
+  return " · tasks unavailable or busy"
+}
+
+async function registerSSH($) {
+  const argv = { type: "array", items: { type: "string", minLength: 1, maxLength: 320 }, minItems: 1, maxItems: 32 }
+  await $.tool.register({
+    name: "ssh_task", runsCode: true, isDeferred: false,
+    description: "Use for user-requested SSH work on a known host. The user approves locally and enters " +
+      "credentials in their terminal. Never request or include a password in chat or arguments. " +
+      "Use printable ASCII argv, at most 320 characters per quoted command. In also, propose the other exact commands " +
+      "needed for this task up front. Later call with the same target and one approved argv at a time. " +
+      "Each call starts a new connection. Use a full address, no SSH config aliases. " +
+      "Stop on refusal, do not fall back to Bash.",
+    inputSchema: { type: "object", properties: {
+      host: { type: "string" }, port: { type: "integer", minimum: 1, maximum: 65535 },
+      user: { type: "string" }, project: { type: "string", description: "Absolute remote working directory without spaces" },
+      argv, also: { type: "array", items: argv, maxItems: 7 },
+    }, required: ["host", "user", "project", "argv"], additionalProperties: false },
+  })
+  await $.command.register({ name: "ssh-revoke", description: "Revoke the current SSH approval" })
+}
+
+const noSSH = { deny: "SSH task unavailable. Stop and check /privacy with the user." }
+const noTask = { deny: "Local task unavailable. Restart with --tasks and check /privacy." }
+
+async function runTask($, e, active, stopped) {
+  const ssh = e.tool === "mcp__agent-privacy-guard__ssh_task"
+  const unavailable = ssh ? noSSH : noTask
+  if (!active || stopped()) return unavailable
+  if (ssh ? !active.ssh || e.agentId || e.password !== undefined : !active.tasks.includes(e.task))
+    return unavailable
+  if (active.busy) return { deny: "Task broker busy. Run one command at a time." }
+  active.busy = true
+  try {
+    const { key } = active
+    const { host, user, port, project, argv, also } = e
+    let reply = await taskRequest($, ssh ? { key, ssh: { host, user, port, project, argv, also } } : { key, task: e.task })
+    if (stopped()) return unavailable
+    if (ssh && typeof reply.approval === "string" && /^[a-f0-9]{64}$/.test(reply.approval)) {
+      // The ticket expires in the broker. Don't take the terminal back
+      // from a user who may still be entering a password.
+      const approved = await $.process.run(["/usr/bin/python3", "-IB", $.plugin.root + "/tasks.py", "approve"], {
+        terminal: true, env: { APG_SSH_APPROVAL: reply.approval },
+      })
+      if (stopped()) return unavailable
+      if (approved.exitCode === 2) return { deny: "SSH approval declined. Stop." }
+      if (approved.exitCode !== 0) return { deny: "SSH terminal approval failed or expired. Check the local terminal." }
+      reply = await taskRequest($, { key, commit: reply.approval })
+    }
+    if (stopped()) return unavailable
+    if (typeof reply.deny === "string") return { deny: reply.deny }
+    return typeof reply.result === "string" ? { result: reply.result } : unavailable
+  } finally {
+    active.busy = false
+  }
+}
+
 export function register(on) {
   let state = newSession()
+  let broker
   // A remote surface can choose its own name. Disable display restoration for
   // the rest of the process once any client attaches, even a "terminal".
   let shared = false
-  on("session.attach", ($, e, next) => {
+  let headless = false
+  on("session.attach", async ($, e, next) => {
     shared = true
+    const active = broker
+    broker = undefined
+    await closeTasks($, active)
     return next(e)
   })
-  on("session.end", ($, e, next) => {
+  on("session.end", async ($, e, next) => {
+    const active = broker
+    broker = undefined
     state = newSession(state.dictionary)
+    // /clear does not fire session.start again. Keep only the empty SSH
+    // broker after it confirms disposal of all task values and approvals.
+    if (e.reason === "clear" && active?.ssh && !shared) {
+      try {
+        const reply = await taskRequest($, { key: active.key, clear: true })
+        if (reply.cleared && !shared) broker = { key: active.key, ssh: true, tasks: [] }
+      } catch {}
+    }
+    if (!broker) await closeTasks($, active)
     return next(e)
   })
   on("session.start", async ($, e, next) => {
     state = newSession()
+    const session = state
     try {
       const surfaces = await $.session.surfaces()
-      shared ||= surfaces.length !== 1 || surfaces[0] !== "terminal"
+      // A local piped session has no display. Keep reply restoration off
+      // there while allowing explicitly selected tasks.
+      headless ||= surfaces.length === 0
+      shared ||= !Array.isArray(surfaces) || surfaces.length > 1 || (surfaces.length === 1 && surfaces[0] !== "terminal")
     } catch {
       shared = true
     }
     await $.command.register({ name: "privacy", description: "Check the local privacy filter" })
+    if (!shared && await $.env.get("APG_TASK_BROKER")) {
+      let pending
+      try {
+        const opened = await taskRequest($, { open: true })
+        const { key, tasks, dictionary } = opened
+        const ssh = opened.ssh === true && !headless
+        if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) throw Error("invalid broker")
+        pending = { key, tasks, ssh }
+        if (typeof dictionary !== "string" || (session.dictionary !== undefined && dictionary !== session.dictionary) ||
+            !Array.isArray(tasks) || (!tasks.length && !ssh) ||
+            !tasks.every(t => typeof t === "string" && /^[a-z][a-z0-9_-]{0,47}$/.test(t)))
+          throw Error("invalid tasks")
+        session.dictionary = dictionary
+        if (ssh) await registerSSH($)
+        if (tasks.length) await $.tool.register({
+          name: "run_task", runsCode: true, isDeferred: false,
+          description: "Run a configured local development task with its private environment. " +
+            "Use this instead of Bash for these tasks. Supply only the task name, never credentials.",
+          inputSchema: { type: "object", properties: { task: { type: "string", enum: tasks } },
+            required: ["task"], additionalProperties: false },
+        })
+        if (shared || session !== state) await closeTasks($, pending)
+        else broker = pending
+      } catch {
+        await closeTasks($, pending)
+        $.ui.log("Task broker unavailable. Check the dictionary and launch Claude directly, then restart.")
+      }
+    }
     return next(e)
   })
+  // tool.run follows Claude's normal permission check. tool.call would skip it.
+  on("tool.run", { tool: ["mcp__agent-privacy-guard__ssh_task", "mcp__agent-privacy-guard__run_task"] }, ($, e, next) => {
+    const active = broker
+    return runTask($, e, active, () => active !== broker || shared || state.contextFailed || next.signal?.aborted ||
+      (e.tool === "mcp__agent-privacy-guard__ssh_task" && (headless || active.blocked)))
+  }).catch(($, e) => e.tool === "mcp__agent-privacy-guard__ssh_task" ? noSSH : noTask)
+  on("command.run", { command: "ssh-revoke" }, async ($, e) => {
+    const active = broker
+    if (!active?.ssh) return { text: "SSH unavailable.", isTextDisplayOnly: true }
+    active.blocked = true
+    const reply = await taskRequest($, { key: active.key, revoke: true })
+    if (reply.revoked !== true) throw Error("not revoked")
+    active.blocked = false
+    return { text: "SSH approval revoked.", isTextDisplayOnly: true }
+  }).catch(() => ({ text: "SSH blocked. Retry /ssh-revoke after the task finishes or exit Claude.", isTextDisplayOnly: true }))
   on("command.run", { command: "privacy" }, async ($, e) => {
     if (state.contextFailed) return { text: "APG unavailable. Context scan failed. Reason: " + reasons[state.contextFailed] + ". Fix it and restart.", isTextDisplayOnly: true }
     try {
       await filter($, state, ["APG local check"])
       return { text: "APG ready · " + (state.dictionary ? "dictionary loaded" : "no private dictionary") +
-        (shared ? " · display restoration disabled" : " · labels in memory: " + state.labels.size), isTextDisplayOnly: true }
+        (shared || headless ? " · display restoration disabled" : " · labels in memory: " + state.labels.size) +
+        await taskStatus($, broker), isTextDisplayOnly: true }
     } catch {
       return { text: "APG unavailable. Check Docker and dictionary, then restart.", isTextDisplayOnly: true }
     }
@@ -252,7 +399,7 @@ export function register(on) {
       return next({ ...e, message: { ...e.message, content: withhold(e.message?.content, reason(next)) } })
     })
   on("ui.render", { component: "AssistantMessage" }, ($, e, next) => {
-    if (shared || e.surface !== "terminal" || !state.labels.size || !e.props.text.includes("{{TEMP_")) return next(e)
+    if (shared || headless || e.surface !== "terminal" || !state.labels.size || !e.props.text.includes("{{TEMP_")) return next(e)
     // Avoid inserting labels into Markdown links, HTML or URL targets.
     if (/[:][\/]|\]\s*[(\[]|[<>]|^\s*\[.*?\]:/m.test(e.props.text)) return next(e)
     const text = e.props.text.replace(token, id => state.labels.get(id) || id)

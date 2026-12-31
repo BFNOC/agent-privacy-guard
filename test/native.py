@@ -192,5 +192,27 @@ try:
         body = check_requests()
         assert "tool_result" in body and "test fixture contact" in body
         print("PASS native " + tool + " feedback", flush=True)
+    project = home / "task-project"
+    project.mkdir()
+    profile = home / ".config/agent-privacy-guard/tasks/dev.json"
+    profile.parent.mkdir(parents=True)
+    profile.write_text(json.dumps({"project": str(project), "tasks": {
+        "test": {"argv": ["python3", "-IB", "fixture.py"], "secrets": ["FIXTURE_VALUE"]}}}))
+    profile.chmod(0o600)
+    (project / "fixture.py").write_text(
+        'import os\nprint("LOCAL_TASK_DONE", os.environ["FIXTURE_VALUE"], "青柠松塔")\n')
+    settings = home / ".claude/settings.json"
+    config = json.loads(settings.read_text())
+    config["permissions"] = {"allow": ["mcp__agent-privacy-guard__run_task"]}
+    settings.write_text(json.dumps(config))
+    calls.clear()
+    secret = "fixture-private-4387"
+    r = subprocess.run(["/app/privacy", "agent", "claude", "--native", "--tasks", "dev"],
+                       input="guard-task-fixture", text=True, cwd=project, env=dict(os.environ, FIXTURE_VALUE=secret),
+                       capture_output=True, timeout=60)
+    body = check_requests()
+    assert r.returncode == 0 and "TEST_OK" in r.stdout and "LOCAL_TASK_DONE" in body
+    assert secret not in body + r.stdout + r.stderr and "[redacted]" in body
+    print("PASS real Native task registration, execution and result masking", flush=True)
 finally:
     server.shutdown()

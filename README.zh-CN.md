@@ -147,9 +147,43 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 - 每次模型请求前，用本机规则复查 Claude Code 提供的消息视图。发现未处理的旧文字、媒体或视图无法检查时停止。不检查 Bash 命令、Edit 内容等工具参数，限制见[插件说明](plugins/claude-native/README.md#when-content-is-withheld)。过长会话可能需要 `/clear`。它看不到最终请求的所有字段。直接加载插件并传 `--append-system-prompt` 可以把原文带进请求，项目启动器不接受此参数。不要依赖它清理历史文件、系统配置或其他插件。
 - 详见[插件使用边界和回归用例](plugins/claude-native/README.md)。
 
+### 在本地终端授权 SSH 任务
+
+先独立核对服务器指纹，确保主机密钥已保存在 `~/.ssh/known_hosts`。从本机交互终端启动 `./privacy agent claude --native`，输入 `/privacy` 确认显示 `SSH ready`。无需写任务配置。用完整地址，`5.113` 这样的简写不会自动补全。**不要把密码发进对话。**
+
+> 用 ssh_task 以 demo 登录 192.0.2.10，在 /srv/app 查看 docker compose ps 和 docker compose logs --tail 5，首次一起列出这两条命令。
+
+Claude 可能先询问工具权限。信任当前项目时，可以只对这个项目的 `ssh_task` 选择不再询问。随后本地终端会显示目标、工作目录和命令清单。核对后输入 `60`，再在隐藏输入框填密码。这组命令可在 60 分钟内重复执行，首次只执行第一条。输入 `1` 仅允许本次执行，使用 SSH 密钥则选 `k60` 或 `k1`，直接回车拒绝。
+
+换主机、账号、端口、目录或使用清单外的命令及参数会重新询问。拒绝新请求会保留原授权，批准后替换。撤销用 `/ssh-revoke`。如果代理正忙且未确认撤销，SSH 会暂停，请等当前命令结束后再次撤销或退出。`/clear` 清空所有任务凭据，随后可在原窗口重新授权 SSH。本地开发任务需重启。其他客户端接入或退出会关闭代理。
+
+每条命令新建一次连接，最长运行 5 分钟。超时或断开后请先核对远端状态，避免重复部署。工作目录不限制文件访问，脚本拥有远端账号的权限。每组最多 8 条命令，每条最多 32 个可打印 ASCII 参数，加引号后总长不超过 320 字符。目录用不含空格的绝对路径。密码模式需要支持 `SSH_ASKPASS_REQUIRE` 的 OpenSSH，建议 8.4 或更新版本。暂不支持跳板机和键盘交互认证。
+
+模型能看到目标和命令参数。被词表遮盖的地址不会自动还原，普通 Bash 也无法使用密码占位符登录。详见 [SSH 任务说明](plugins/claude-native/README.md#ssh-tasks)和[一审取舍](plugins/claude-native/REVIEW.zh-CN.md)。
+
+### 让 Claude 跑开发环境里的测试
+
+Claude 原生模式可选 `--tasks dev`。在工作区外创建仅自己可读写的 `~/.config/agent-privacy-guard/tasks/dev.json`（建议权限 `600`，文件本身不能是符号链接）。把 `project` 换成项目根目录下 `pwd -P` 的输出。文件只写变量名，值留在本地。
+
+```json
+{
+  "project": "/home/me/projects/demo",
+  "tasks": {
+    "test": {"argv": ["pnpm", "test"], "secrets": ["DATABASE_URL", "API_KEY"], "timeout": 120},
+    "lint": {"argv": ["pnpm", "run", "lint"]}
+  }
+}
+```
+
+从该项目根目录运行 `/绝对路径/agent-privacy-guard/privacy agent claude --native --tasks dev`。如果启动环境已有这两个变量，启动器会取走它们再启动 Claude。缺少的值会在本地终端隐藏输入，管道模式缺值会停止。不要把值写进提示、词表、命令参数、配置文件或 Shell 启动文件。
+
+输入 `/privacy` 确认出现 `tasks: test, lint`，然后说「请用 run_task 跑 test，分析失败原因」。模型只选择任务名，Claude 按正常工具权限检查。代理只给 `test` 注入这两个变量，`lint` 拿不到。添加 Python、Go 等任务也使用同一格式。普通 Bash 不回填密码，提示中的 `{{PASSWORD_…}}` 仍为单向遮盖。
+
+**仅适用于可信的开发项目和低权限测试凭据。** 代理在主机上运行当前代码，包含 Claude 刚改过的脚本和依赖。它们能读取凭据、写文件或发网络请求。请在批准前检查改动。代理合并标准输出与错误输出，先遮盖完整凭据，再运行本地过滤。编码、拆分的值可能漏过。启动前过滤器不可用时拒绝执行。原始输出或过滤后结果超过 64 KiB 会扣下输出，命令仍可继续到正常结束或超时。授权一小时内可启动任务，`/clear`、客户端接入或退出时撤销，重新启用需重启。详见[任务配置与边界](plugins/claude-native/README.md#local-development-tasks)。
+
 ### Claude Code 测试
 
-`node test/native.mjs` 测试事件处理。离线集成测试需安装独立版 Linux Claude Code 并预先缓存 `python:3.11-slim` 镜像，再执行 `./test/claude-native`。测试在断网容器中使用虚构数据和回环服务，检查多轮显示、记录钩子、`/clear`、恢复会话、文件提及、命令参数、词表失效、Write 写入保护及 Read、Bash、Grep 回传。实际登录和第三方记忆插件需另行核验。
+`node test/native.mjs` 测试事件处理。离线集成测试需安装独立版 Linux Claude Code 并预先缓存 `python:3.11-slim` 镜像，再执行 `./test/claude-native`。测试在断网容器中使用虚构数据和回环服务，检查多轮显示、记录钩子、`/clear`、恢复会话、文件提及、命令参数、词表失效、Write 写入保护、Read、Bash、Grep 回传和 `run_task`。SSH 代理流程由 `python3 -IB test/ssh_tasks.py` 用模拟客户端单独测试。实际登录和第三方记忆插件需另行核验。
 
 ## 构建、测试与同步 Magpie
 
@@ -161,6 +195,8 @@ python3 -I test/test_sync.py
 python3 -I test/check.py
 python3 -I test/service.py
 python3 -I test/agents.py
+python3 -I test/tasks.py
+python3 -IB test/ssh_tasks.py
 python3 -I test/parity.py
 python3 -I test/deploy.py
 python3 -I plugins/claude-code/tests/test_guard.py

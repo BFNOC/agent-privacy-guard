@@ -92,6 +92,8 @@ update() {
       python3 -I test/check.py
       python3 -I test/service.py
       python3 -I test/agents.py
+      if [[ -f test/tasks.py ]]; then python3 -I test/tasks.py; fi
+      if [[ -f test/ssh_tasks.py ]]; then python3 -IB test/ssh_tasks.py; fi
       if ! verify_policy "$stage"; then
           ./privacy stop >/dev/null || true
           exit 1

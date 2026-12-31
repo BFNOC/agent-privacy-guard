@@ -49,6 +49,10 @@ class Handler(BaseHTTPRequestHandler):
             tool = True
             block = {"type": "tool_use", "name": "Grep", "id": "toolu_test",
                      "input": {"pattern": "contact", "path": str(Path("fixture.txt").absolute()), "output_mode": "content"}}
+        if "guard-task-fixture" in messages and "tool_result" not in messages:
+            tool = True
+            block = {"type": "tool_use", "name": "mcp__agent-privacy-guard__run_task",
+                     "id": "toolu_test", "input": {"task": "test"}}
         if not tool:
             # Echo the last word of the test prompt only. A missing alias must
             # never fall back to a different name in the surrounding context.

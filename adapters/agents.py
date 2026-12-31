@@ -1,11 +1,12 @@
 #!/usr/bin/env -S python3 -IB
-"""Filter prompts locally, then invoke a chosen CLI. No credentials or endpoint configuration."""
+"""Filter prompts locally, then invoke a chosen CLI."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,7 @@ class Filter:
 def setup(agent, plugin, preview):
     env = os.environ.copy()
     env.pop("APG_PREPARED_SHA256", None)
+    env.pop("APG_TASK_BROKER", None)
     cmd = [agent]
     if agent == "claude":
         for path in ("guard.py", "hooks/hooks.json", ".claude-plugin/plugin.json"):
@@ -116,14 +118,38 @@ def claude_mod(plugin, env):
     return ["--plugin-dir", str(mod)]
 
 
-def native(agent, plugin=PLUGIN, preview=HERE):
+def native(agent, plugin=PLUGIN, preview=HERE, tasks=None):
     if agent not in ("claude", "pi", "opencode"):
         raise SystemExit("Native integration unavailable. Use the default text mode.")
+    mod = plugin.parent / "claude-native"
+    terminal = agent == "claude" and sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+    helpers = all((mod / f).is_file() for f in ("tasks.py", "ssh_task.py"))
+    if tasks is not None and not helpers:
+        raise SystemExit("Missing local task helper. Check the Claude Native installation.")
+    ssh = (terminal and helpers and all(os.access(path, os.X_OK)
+           for path in ("/usr/bin/ssh", "/usr/bin/python3", mod / "ssh_task.py")))
+    if terminal and not ssh:
+        print("SSH tasks unavailable. Check OpenSSH, /usr/bin/python3 and the installed task helpers.", file=sys.stderr)
+    if tasks is not None or ssh:
+        # Remove task credentials before the first client version/validation probe.
+        broker = runpy.run_path(str(mod / "tasks.py"))
+        profile = (broker["prepare"](tasks) if tasks is not None else
+                   {"tasks": {}, "values": {}, "owner": os.getpid()})
+        profile["ssh"] = ssh
     cmd, env = setup(agent, plugin, preview)
     if agent == "opencode":
         cmd.append("--standalone")
     if agent == "claude":
         cmd += claude_mod(plugin, env)
+        if tasks is not None:
+            broker["prompt_values"](profile)
+        if tasks is not None or ssh:
+            try:
+                env["APG_TASK_BROKER"] = broker["start"](profile, env)
+            except (OSError, SystemExit):
+                if tasks is not None:
+                    raise
+                print("SSH tasks unavailable. Continuing with the native privacy filter.", file=sys.stderr)
     print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
     os.execvpe(cmd[0], cmd, env)
 
@@ -185,18 +211,21 @@ def main():
     group.add_argument("--preview", action="store_true", help="local text preview only, no client needed")
     group.add_argument("--native", action="store_true", help="selected hooks only, Claude Code, Pi or OpenCode")
     group.add_argument("--mask-output", action="store_true", help="filter final stdout locally before display")
+    p.add_argument("--tasks", metavar="PROFILE", help="enable local named tasks for claude --native")
     p.add_argument("--words", type=Path, help="override the dictionary for local preview")
     args = p.parse_args()
     if args.words is not None and args.client != "preview":
         p.error("--words is for local preview only")
     client = args.client
+    if args.tasks is not None and (client != "claude" or not args.native):
+        p.error("--tasks requires claude --native")
     if client == "preview" and (args.native or args.mask_output):
         p.error("preview only reads stdin")
     preview = args.preview or client == "preview"
     if not preview and not shutil.which(client):
         raise SystemExit(f"Install {client} first or use --preview.")
     if args.native:
-        return native(client)
+        return native(client, tasks=args.tasks)
     guard = Filter(args.words)
     chat = sys.stdin.isatty() and client == "claude" and not preview
     session = str(uuid.uuid4()) if chat else None

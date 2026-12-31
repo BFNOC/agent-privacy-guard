@@ -56,6 +56,7 @@ jobs:
           export PATH="$RUNNER_TEMP/venv/bin:$PATH"
           python3 -m pip install --disable-pip-version-check Pillow==12.1.1
           python3 -I test/test_sync.py
+          python3 -IB test/ssh_tasks.py
           if [[ -n "$NEW" && "$NEW" != "$old" ]]; then
             cp magpie.lock.json "$RUNNER_TEMP/old.json"
             ./magpie update "$NEW"
@@ -70,6 +71,7 @@ jobs:
             python3 -I test/agents.py
             python3 -I plugins/claude-code/tests/test_guard.py
           fi
+          python3 -I test/tasks.py
           node test/native.mjs
           echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum magpie.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

@@ -152,9 +152,25 @@ For `I am CitrusTower`, the [Claude Code Mod](https://code.claude.com/docs/en/pl
 - `/clear` discards display aliases. A client attachment disables restoration for the rest of the process. Sensitive command arguments and direct file edits containing placeholders are refused. Shell and external tools can still write literal labels.
 - Before each model step, local rules check the visible messages, including resumed history. A detected raw term, visible media, unreadable messages or oversized history can stop the step. Tool arguments, such as Bash commands and Edit content, are not checked. Try `/clear` for a fresh session. The Mod cannot see every field of the final request. Direct CLI additions such as `--append-system-prompt` can bypass it. The launcher refuses this option. See [coverage and limits](plugins/claude-native/README.md).
 
+### Approve SSH tasks in your terminal
+
+Verify the server's host key independently and save it in `~/.ssh/known_hosts`. Run `./privacy agent claude --native` in a local terminal. Look for `SSH ready` in `/privacy`. No task profile is needed. Give Claude the full address and keep the password out of chat.
+
+> Use ssh_task as demo on 192.0.2.10 in /srv/app. Check docker compose ps and docker compose logs --tail 5. Propose both commands together.
+
+Claude's own tool permissions apply. In a trusted project, you can choose to remember permission for just this project's `ssh_task`. Check the target, directory and exact commands in the local terminal. Choose `60` to reuse the listed commands for 60 minutes or `1` for the first command only, then enter the password at the hidden prompt. For public-key login choose `k60` or `k1`. Press Enter to decline.
+
+Each call opens a new connection. A new target, directory or command including changed arguments requires approval again. Declining keeps the old approval. Accepting replaces it. Use `/ssh-revoke` to revoke future use. If the broker is busy, SSH stays blocked until revocation succeeds. Retry after the task finishes or exit Claude. After `/clear`, approve SSH again in the same terminal. Restart to re-enable local development tasks. A client attachment or exit closes the broker. Remote programs have the account's access beyond the working directory. Review scripts and deployment changes before approving. See [SSH tasks](plugins/claude-native/README.md#ssh-tasks).
+
+### Run development tests with private environment variables
+
+Create a [local task profile](plugins/claude-native/README.md#local-development-tasks) outside your workspace. From its project root, run `/path/to/privacy agent claude --native --tasks dev`. Check `/privacy` for the task names, then ask Claude to use `run_task` to run `test`. The same tool can run pnpm, Python or Go tasks. The launcher takes declared variables out of Claude's environment and prompts locally for missing values. Ordinary Bash arguments and credential placeholders stay unchanged.
+
+Use only limited development credentials in trusted projects. The task runs current project code on the host, including any edits Claude made. Review changes before approving execution. Project code can read those values, write files and contact the network. Filtering the tool result cannot prevent that.
+
 ### Claude Code tests
 
-Run `node test/native.mjs` for event handling. For an offline integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`. A loopback server in a network-disabled container checks multi-turn display, an observer hook, `/clear`, resume, file mentions, command arguments, dictionary loss, Write, Read, Bash and Grep using synthetic data. This does not test a live account or third-party memory plugins.
+Run `node test/native.mjs` for event handling. For an offline integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`. A loopback server in a network-disabled container checks multi-turn display, an observer hook, `/clear`, resume, file mentions, command arguments, dictionary loss, Write, Read, Bash, Grep and `run_task` using synthetic data. The separate `test/ssh_tasks.py` suite uses a simulated SSH client. These suites do not test a live account or third-party memory plugins.
 
 ## Build, test and sync
 
@@ -166,6 +182,8 @@ python3 -I test/test_sync.py
 python3 -I test/check.py
 python3 -I test/service.py
 python3 -I test/agents.py
+python3 -I test/tasks.py
+python3 -IB test/ssh_tasks.py
 python3 -I test/parity.py
 python3 -I test/deploy.py
 python3 -I plugins/claude-code/tests/test_guard.py

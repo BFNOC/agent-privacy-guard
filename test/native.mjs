@@ -4,14 +4,16 @@ import { readFileSync } from "node:fs"
 const source = readFileSync(new URL("../plugins/claude-native/hooks/register.js", import.meta.url))
 const { register } = await import("data:text/javascript;base64," + source.toString("base64"))
 const handlers = []
-register((event, ...args) => {
+const install = () => register((event, ...args) => {
   const handler = { event, run: args.at(-1), match: args.length === 2 ? args[0] : {} }
   handlers.push(handler)
   return { catch(fn) { handler.fail = fn } }
 })
+install()
 
 let output
 const api = {
+  env: { get: async () => undefined },
   session: { surfaces: async () => ["terminal"] },
   ui: { log: message => assert.ok(!message.includes(label)) },
   plugin: { root: "/mod" },
@@ -22,12 +24,13 @@ const api = {
     return output(JSON.parse(opts.stdin))
   } },
 }
-async function fire(event, e) {
+async function fire(event, e, aborted = false) {
   const handler = handlers.find(h => h.event === event && Object.entries(h.match)
     .every(([k, v]) => [v].flat().includes(e[k])))
   if (!handler) return e
   const next = value => { next.called = true; return value }
   next.called = false
+  next.signal = { aborted }
   try {
     return await handler.run(api, e, next)
   } catch (err) {
@@ -185,6 +188,125 @@ assert.equal(await display(a), a)
 output = row("🚲" + b, [[b, 1, 4]])
 assert.equal((await fire("prompt.submit",prompt)).text, "🚲"+b)
 assert.equal(await display(b), label)
+const tool = "mcp__agent-privacy-guard__run_task"
+const runTask = task => fire("tool.run", { tool, task })
+assert.ok((await runTask("test")).deny)
+const key = "a".repeat(64)
+let spec
+let requests = []
+const runProcess = api.process.run
+api.env.get = async name => name === "APG_TASK_BROKER" ? "123" : undefined
+api.tool = { register: async value => { spec = value } }
+api.process.run = async (args, opts) => {
+  if (args.at(-1) !== "call") return runProcess(args, opts)
+  assert.deepEqual(args, ["python3", "-IB", "/mod/tasks.py", "call"])
+  const req = JSON.parse(opts.stdin)
+  requests.push(req)
+  const answer = req.open ? { key, tasks: ["test", "build"], dictionary:"abc" } : req.status ? { ready: true } :
+    req.close ? { closed: true } : { result: "Exit code 0" }
+  if (req.task === "build") return { exitCode: 1, stdout: label, stderr: label }
+  return { exitCode: 0, stdout: JSON.stringify(answer) }
+}
+await fire("session.end", { reason: "clear" })
+await fire("session.start", {})
+assert.equal(spec.name, "run_task")
+assert.equal(spec.runsCode, true)
+assert.deepEqual(spec.inputSchema.properties.task.enum, ["test", "build"])
+assert.equal(spec.inputSchema.additionalProperties, false)
+assert.ok(!JSON.stringify(spec).includes(key))
+assert.ok((await runTask("other")).deny)
+assert.ok((await fire("tool.run", {tool, task:"test"}, true)).deny)
+assert.deepEqual(requests, [{ open: true }])
+assert.deepEqual(await runTask("test"), { result: "Exit code 0" })
+assert.deepEqual(requests.at(-1), { key, task: "test" })
+assert.match((await runTask("build")).deny, /unavailable/)
+output = row("check")
+assert.match((await fire("command.run", {command:"privacy"})).text, /tasks: test, build/)
+await fire("session.end", { reason: "clear" })
+assert.deepEqual(requests.at(-1), { key, close: true })
+assert.ok((await runTask("test")).deny)
+await fire("session.start", {})
+const sshTool = "mcp__agent-privacy-guard__ssh_task"
+const target = { host: "example.test", user: "demo", project: "/srv/app", argv: ["pnpm", "test"] }
+const ssh = extra => fire("tool.run", { tool: sshTool, ...target, ...extra })
+assert.ok((await ssh()).deny)
+await fire("session.end", { reason: "clear" })
+const ticket = "b".repeat(64)
+const commands = []
+let prompts = 0, allowed = false, cached = false, revokeFails = false
+api.command.register = command => commands.push(command.name)
+api.process.run = async (args, opts) => {
+  if (args.at(-1) === "approve") {
+    prompts++
+    assert.deepEqual(args, ["/usr/bin/python3", "-IB", "/mod/tasks.py", "approve"])
+    assert.deepEqual(opts, {terminal: true, env: {APG_SSH_APPROVAL: ticket}})
+    return { exitCode: allowed ? 0 : 2, stdout: label, stderr: label }
+  }
+  if (args.at(-1) !== "call") return runProcess(args, opts)
+  const req = JSON.parse(opts.stdin)
+  requests.push(req)
+  if (req.revoke && revokeFails) throw Error("timeout")
+  if (req.revoke || req.clear) cached = false
+  if (req.commit) cached = true
+  const answer = req.open ? {key, ssh:true, tasks:[], dictionary:"abc"} : req.revoke ? {revoked:true} : req.clear ? {cleared:true} :
+    req.status ? {ssh:cached ? "authorized" : "ready"} : req.close ? {closed:true} :
+    req.ssh && !cached ? {approval:ticket} : {result:"safe"}
+  return {exitCode:0, stdout:JSON.stringify(answer)}
+}
+requests = []
+await fire("session.start", {})
+assert.deepEqual(commands, ["privacy", "ssh-revoke"])
+assert.equal(spec.name, "ssh_task")
+assert.equal(spec.runsCode, true)
+assert.equal(spec.inputSchema.additionalProperties, false)
+assert.equal(spec.inputSchema.properties.password, undefined)
+assert.match((await fire("command.run", {command:"privacy"})).text, /SSH ready/)
+await ssh({agentId:"child"})
+await ssh({password:label})
+assert.ok((await fire("tool.run", {tool:sshTool, ...target}, true)).deny)
+assert.deepEqual(requests, [{open:true}, {key, status:true}])
+const deniedSSH = await ssh()
+assert.match(deniedSSH.deny, /declined/)
+assert.ok(deniedSSH.deny && !JSON.stringify(deniedSSH).includes(label))
+assert.deepEqual(requests.at(-1), {key, ssh:target})
+allowed = true
+const also = [["pnpm", "run", "lint"]]
+assert.deepEqual(await ssh({also}), {result:"safe"})
+assert.deepEqual(requests.slice(-2), [{key, ssh:{...target, also}}, {key, commit:ticket}])
+assert.deepEqual(await ssh({argv:also[0]}), {result:"safe"})
+assert.equal(prompts, 2)
+assert.match((await fire("command.run", {command:"privacy"})).text, /SSH authorized/)
+revokeFails = true
+assert.match((await fire("command.run", {command:"ssh-revoke"})).text, /blocked/)
+assert.ok((await ssh()).deny)
+assert.deepEqual(requests.at(-1), {key, revoke:true})
+revokeFails = false
+assert.match((await fire("command.run", {command:"ssh-revoke"})).text, /revoked/)
+assert.deepEqual(requests.at(-1), {key, revoke:true})
+const authorized = ssh()
+assert.match((await ssh()).deny, /busy/)
+assert.deepEqual(await authorized, {result:"safe"})
+assert.equal(prompts, 3)
+await fire("session.end", {reason:"clear"})
+assert.deepEqual(requests.at(-1), {key, clear:true})
+assert.match((await fire("command.run", {command:"privacy"})).text, /SSH ready/)
+assert.deepEqual(await ssh(), {result:"safe"})
+assert.equal(prompts, 4)
+output = row("🚲" + b, [[b, 1, 4]])
+await fire("prompt.submit", prompt)
+assert.equal(await display(b), label)
 await fire("session.attach", { surface:"terminal", clientId:"remote" })
+assert.deepEqual(requests.at(-1), { key, close: true })
+assert.ok((await runTask("test")).deny)
+assert.ok((await ssh()).deny)
 assert.equal(await display(b), b)
+handlers.length = 0
+install()
+spec = undefined
+api.session.surfaces = async () => []
+await fire("session.start", {})
+assert.equal(spec, undefined)
+assert.ok((await ssh()).deny)
+console.log("PASS SSH tool, approval, decline, reuse, revoke and local terminal restriction")
+console.log("PASS named tasks, scoped requests, tool errors, clear and attach")
 console.log("PASS native Mod registration, aliases, display, reset, scan failure and attachment handling")
