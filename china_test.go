@@ -18,6 +18,7 @@ func TestCategoryOverrides(t *testing.T) {
 		{"email", "user@training-sample.dev", "user@training-sample.dev"},
 		{"phone", "手机：13800000000", "13800000000"},
 		{"identity", "身份证：11010519491231002X", "11010519491231002X"},
+		{"other_personal", "MAC 地址 3c:22:fb:9a:1d:7e", "3c:22:fb:9a:1d:7e"},
 		{"bank_card", "银行卡：4111111111111111", "4111111111111111"},
 	} {
 		full, _ := preview(tc.input, options(""), false)

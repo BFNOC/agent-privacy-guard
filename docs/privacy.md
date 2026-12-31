@@ -23,7 +23,7 @@ Save preferences in `~/.config/agent-privacy-guard/privacy.json` to keep your us
 }
 ```
 
-In Claude Native, `/privacy` should list `unmasked: password` for this example. To temporarily restore full masking, run `./privacy agent claude --native --profile full`.
+In Claude Native, `/privacy` should list `unmasked: password` for this example. To temporarily restore full masking, run `./privacy agent claude --native --profile full`. Start a new session after tightening the settings. In a resumed session, text that was let through before stops the next step, and old tool arguments are still sent as they are.
 
 1. Top-level `profile` and `mask` settings provide defaults.
 2. Under `clients`, use a [client name](clients.md) such as `claude` or `codex`. A client-specific `mask` overrides individual defaults. A client-specific `profile` starts fresh from that preset.
@@ -37,17 +37,17 @@ Preview Claude’s settings with `./privacy agent claude --preview` or `claudedp
 |---|---|---|
 | `full` | Standard location, personal data and credential detectors | No extra exceptions |
 | `personal` | Locations, addresses and personal data | Passwords, API keys, tokens and generic credentials classified as `SECRET` |
-| `region` | Countries, regions, place names and addresses | The same exceptions as `personal`, plus names, schools, IDs, payment details, phone numbers, email and other personal data |
+| `region` | China, its provinces, cities and districts, and addresses | The same exceptions as `personal`, plus names, schools, IDs, payment details, phone numbers, email and other personal data |
 
 Use `--mask` to protect a category or `--unmask` to allow it with `text`, `image` or `agent`. For example, `--profile region --mask phone` adds phone masking.
 
 | Scope | Categories |
 |---|---|
-| Location | `region` (including country), `address` |
+| Location | `region` (China, its provinces, cities and districts, not foreign countries), `address` |
 | Personal details | `name`, `school`, `identity`, `bank_card` (including accounts), `phone`, `email`, `other_personal` (birthdays, MAC addresses and serial numbers) |
-| Credentials | `password`, `api_key` (including tokens and generic secrets) |
+| Credentials | `password` (including PINs, security codes, passphrases and the password in a `user:password@host` URL), `api_key` (including tokens and generic secrets) |
 
-Settings apply to prompts, supported tool results and history checks. Dictionary entries and independently detected private keys remain protected. Other enabled detectors can mask overlapping values. Allowing a password does not log you into SSH.
+Settings apply to prompts, supported tool results and history checks. Dictionary entries and independently detected private keys remain protected. Other enabled detectors can mask overlapping values. Allowing a password does not log you into SSH. A token stored in a Git remote URL counts as a password, so `git remote -v` can then expose it.
 
 ## Private dictionary
 

@@ -62,6 +62,11 @@ for raw, expected in (
     out = run("text", "--no-words", src=raw.encode())[0].decode()
     assert re.sub(r"\{\{([A-Z]+)_[a-z2-7]{8}\}\}", r"{{\1}}", out) == expected, (raw, out)
 print("PASS school boundaries and district vs. person labels with AstrLink", flush=True)
+# Only the model finds addresses, so the Go tests cannot cover this category.
+raw = "地址：幸福路88号3单元502室".encode()
+assert run("text", "--no-words", src=raw)[0] != raw
+assert run("text", "--no-words", "--profile", "full", "--unmask", "address", src=raw)[0] == raw
+print("PASS address category follows its own switch", flush=True)
 s = run("text","-w",base/"terms.txt",src=text.encode())[0].decode()
 for term in ("星灯市","晨风小学","晨风北校区","林示例","13800000000","dummy-qa92@training-sample.dev","sk-proj-A1b2"):
     assert term not in s

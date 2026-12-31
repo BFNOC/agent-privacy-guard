@@ -104,7 +104,7 @@ Prompts refused for their attachments, refused command arguments, refused `@file
 Known limits:
 
 - The final check before a model step also scans these notices. A dictionary entry that matches their wording, such as `Docker`, stops later steps until `/clear`. The notices are not exempt, because an exemption could hide private text.
-- Tool arguments, such as Bash commands and Edit content, are sent as they are. The model wrote them, so its provider already has them. Three cases can still expose text: resuming a session that ran without the Mod sends its old arguments again, changing the provider or relay during a session shows them to the new one, and private text that another hook adds to the arguments is not detected.
+- Tool arguments, such as Bash commands and Edit content, are sent as they are. The model wrote them, so its provider already has them. Three cases can still expose text: resuming a session that ran without the Mod or with wider masking settings sends its old arguments again, changing the provider or relay during a session shows them to the new one, and private text that another hook adds to the arguments is not detected.
 - Content blocks of an unknown type pass through unchecked. Only text, tool results, images, documents and audio are recognized.
 - A context scan that fails while another check is running stops the next check, not the running one. The failed context itself is already withheld.
 
