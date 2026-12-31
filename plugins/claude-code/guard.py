@@ -160,11 +160,14 @@ def tool_output(event, change):
 
 def withheld(error):
     # Fixed wording only, because the model can read it.
-    return "[本地隐私检查" + ("超时" if isinstance(error, TimeoutError) else "失败") + "，内容已扣下。请缩小范围后重试。]"
+    if isinstance(error, TimeoutError):
+        return "[本地隐私检查超时，内容已扣下。请缩小范围后重试。]"
+    return "[本地隐私检查失败，内容已扣下。请检查过滤服务、词表和脱敏设置，内容超过 64 KiB 时请缩小范围。]"
 
 
 def failed(event, error):
-    # Claude Code goes on with the original after a failed hook, so always replace or block it.
+    # Claude Code goes on with the original after a failed hook, so replace or block all text
+    # that a successful check would scan. Other result types pass either way.
     try:
         if event["hook_event_name"] == "UserPromptSubmit":
             return block(withheld(error))

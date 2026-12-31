@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +10,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import guard
+
+# A client session that runs this suite exports its own masking settings.
+for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS"):
+    os.environ.pop(name, None)
 
 
 class GuardTests(unittest.TestCase):
