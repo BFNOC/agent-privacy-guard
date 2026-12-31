@@ -180,6 +180,11 @@ def model_pins(models, guard, ocr):
     return updated
 
 
+def undated(text):
+    """A license without its copyright years, which upstream may update at any time."""
+    return re.sub(rb"(?m)^(Copyright \(c\)) [0-9][0-9, -]*", rb"\1 ", text)
+
+
 def snapshot(commit, models):
     """Read specific upstream members into memory. Never extract ZIP paths."""
     rev = revision(commit)
@@ -196,7 +201,7 @@ def snapshot(commit, models):
 
         files = sources([n[len(prefix):] for n in z.namelist() if n.startswith(prefix)], read)
         notices = {path: sha(read(path)) for path in NOTICES}
-        if read("LICENSE") != (ROOT / "licenses/Magpie-MIT.txt").read_bytes():
+        if undated(read("LICENSE")) != undated((ROOT / "licenses/Magpie-MIT.txt").read_bytes()):
             raise ValueError("upstream LICENSE differs from the bundled Magpie license")
         if not EXTRAS.issubset(files):
             raise ValueError("upstream embedded data changed layout")
@@ -217,10 +222,11 @@ def candidate(old, rev, models):
     print(BASE + "/compare/" + old["commit"] + "..." + rev, flush=True)
     new, files, pins = snapshot(rev, models)
     before, after = old["notices"], new["notices"]
-    if before.keys() != after.keys() or before["LICENSE"] != after["LICENSE"]:
-        raise ValueError("upstream license or notice layout mismatch")
-    if before["THIRD_PARTY_NOTICES"] != after["THIRD_PARTY_NOTICES"]:
-        print("Changed: THIRD_PARTY_NOTICES", before["THIRD_PARTY_NOTICES"], "->", after["THIRD_PARTY_NOTICES"], flush=True)
+    if before.keys() != after.keys():
+        raise ValueError("upstream notice layout mismatch")
+    for name in NOTICES:  # snapshot() already compared the license text
+        if before[name] != after[name]:
+            print("Changed:", name, before[name], "->", after[name], flush=True)
     for previous, pin in zip(models, pins):
         if previous != pin:
             print("Changed:", pin["file"], previous["rev"], "->", pin["rev"], flush=True)

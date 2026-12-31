@@ -10,6 +10,7 @@ import runpy
 import sys
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / "magpie"))
 env = tools["main"].__globals__
@@ -69,10 +70,33 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(lock, new)
         self.assertIn("THIRD_PARTY_NOTICES", log.getvalue())
         self.assertIn("zhdict.txt", log.getvalue())
-        for invalid in ({}, dict(notices, LICENSE="changed"), dict(notices, NOTICE="extra")):
+        for invalid in ({}, dict(notices, NOTICE="extra")):
             with patch.dict(env, snapshot=lambda *_: (dict(new, notices=invalid), {}, models)):
-                with self.assertRaisesRegex(ValueError, "license or notice"):
+                with self.assertRaisesRegex(ValueError, "notice layout"):
                     tools["candidate"](old, rev, models)
+
+    def test_license_may_change_only_its_years(self):
+        bundled = (tools["ROOT"] / "licenses/Magpie-MIT.txt").read_bytes()
+        line = b"Copyright (c) 2026 yetone"
+        self.assertIn(line, bundled)
+
+        def check(license):
+            data = io.BytesIO()
+            with ZipFile(data, "w") as z:
+                z.comment = rev.encode()
+                for name, text in (("LICENSE", license), ("THIRD_PARTY_NOTICES", b"notice")):
+                    z.writestr("magpie-" + rev + "/" + name, text)
+            # Without the embedded files, the next check stops an accepted license.
+            with patch.dict(env, archive_for=lambda _: data, sources=lambda *_: {}):
+                tools["snapshot"](rev, models)
+
+        for years in (b"2026", b"2027", b"2026-2027", b"2025, 2027"):
+            with self.subTest(years=years), self.assertRaisesRegex(ValueError, "embedded data"):
+                check(bundled.replace(line, b"Copyright (c) " + years + b" yetone"))
+        for changed in (bundled.replace(line, b"Copyright (c) 2027 someone"), bundled.replace(b"free of charge", b"for a fee"),
+                        bundled.replace(line + b"\n", b"")):
+            with self.subTest(changed=changed[:60]), self.assertRaisesRegex(ValueError, "LICENSE differs"):
+                check(changed)
 
     def test_model_revisions_and_layout(self):
         # Both manifest formats are read as literals. Versions may change independently.

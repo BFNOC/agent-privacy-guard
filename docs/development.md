@@ -45,7 +45,9 @@ git diff --cached --submodule=short
 
 When Node.js is available, `./magpie trial`, `./magpie update` and new installations through `./deploy` also run `node test/native.mjs` during testing. Without Node.js they report this test as skipped.
 
-Sync logs changes to upstream `THIRD_PARTY_NOTICES` and automatically tests changes to selected code, embedded data and model revisions. For the same model repositories and files, it verifies the new sizes and SHA-256 hashes, then exercises text redaction and OCR with the candidate weights. Incompatible model layouts, a mismatch with the bundled Magpie license, failed integrity checks or failing tests stop the update.
+Sync logs changes to upstream `THIRD_PARTY_NOTICES` and automatically tests changes to selected code, embedded data and model revisions. For the same model repositories and files, it verifies the new sizes and SHA-256 hashes, then exercises text redaction and OCR with the candidate weights. Incompatible model layouts, a Magpie license that differs from the bundled copy in more than its copyright years, failed integrity checks or failing tests stop the update.
+
+The Chinese page lists [known trade-offs](development.zh-CN.md#已知取舍) from the last review.
 
 ## Releases
 

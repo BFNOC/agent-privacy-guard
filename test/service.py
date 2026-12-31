@@ -135,9 +135,11 @@ os.execl('./privacy', './privacy', 'bridge')
         result = subprocess.run([launcher, "bridge"], cwd=root, env=env, input=header + bad + b"x",
                                 capture_output=True, timeout=10)
         assert not result.stdout or result.stdout.startswith(b"APG1N")
-    run("image", *remote, "--require-all", "-w", base / "terms.txt",
-        "-i", base / "sample.png", "-o", output)
-    assert output.read_bytes() == (base / "masked.png").read_bytes()
+    # Compare with the same engine. A model update may move the boxes by a few pixels.
+    local = root / "local.png"
+    for args, target in (([], local), (remote, output)):
+        run("image", *args, "--require-all", "-w", base / "terms.txt", "-i", base / "sample.png", "-o", target)
+    assert output.read_bytes() == local.read_bytes()
     ssh.write_text("#!/bin/sh\necho invalid\nexit 1\n")
     run("text", *remote, "-w", lists[0], data=prompt, ok=False)
     print("PASS SSH command, explicit dictionary, PNG, rejected control frames and relay errors", flush=True)
