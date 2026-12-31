@@ -1,6 +1,6 @@
 # Agent Privacy Guard for Claude Code
 
-Run `./privacy agent claude --native` from the [full project](../../README.md#claude-code-native-ui) with the local Docker filter and Claude Code 2.1.354 or later. The launcher checks the CLI, both plugins and the filter. Loading this directory alone skips those checks.
+Run `./privacy agent claude --native` from the [full project](../../docs/clients.md#claude-code-native-ui) with the local Docker filter and Claude Code 2.1.354 or later. The launcher checks the CLI, both plugins and the filter. Loading this directory alone skips those checks.
 
 ## Check the dictionary
 
@@ -12,7 +12,7 @@ The full installation uses the local Magpie detector and the Chinese rule pack. 
 
 ## Choose a masking profile
 
-Run `./privacy agent claude --native --profile full --unmask password` to allow passwords while keeping token and API key masking. The broader `personal` and `region` profiles also pass API keys and tokens. **Unmasked content can reach the model provider and local history in plaintext.** Check `/privacy` for the active exceptions. The launcher shares these choices with prompt handling, tool results, history checks and the optional broker. Restart after editing [saved masking settings](../../README.md#choose-what-to-mask).
+Run `./privacy agent claude --native --profile full --unmask password` to allow passwords while keeping token and API key masking. The broader `personal` and `region` profiles also pass API keys and tokens. **Unmasked content can reach the model provider and local history in plaintext.** Check `/privacy` for the active exceptions. The launcher shares these choices with prompt handling, tool results, history checks and the optional broker. Restart after editing [saved masking settings](../../docs/privacy.md#save-settings-by-client).
 
 ## Where text goes
 

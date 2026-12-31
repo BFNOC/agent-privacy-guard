@@ -1,6 +1,6 @@
 # Claude Text Guard
 
-本页示例适用于独立安装、仅用 Python 的规则插件。放在完整项目的 `plugins/claude-code` 目录内时，插件使用同一套本机 Magpie 和中文规则，依赖 Docker，预览结果和命中范围有差异。引擎失败会停止处理。详见[完整项目](../../README.zh-CN.md#中文保护范围)和[原生模式](../../README.zh-CN.md#claude-code-原生界面)。
+本页示例适用于独立安装、仅用 Python 的规则插件。放在完整项目的 `plugins/claude-code` 目录内时，插件使用同一套本机 Magpie 和中文规则，依赖 Docker，预览结果和命中范围有差异。引擎失败会停止处理。详见[完整项目](../../docs/privacy.zh-CN.md#中文保护范围)和[原生模式](../../docs/clients.zh-CN.md#claude-code-原生界面)。
 
 这是一个可单独加载的本地试用版，适合 Linux、Python 3.10 或更新版本和支持插件的 Claude Code。只用 Python 标准库。插件不改全局设置，不接管登录，也不自行访问网络。进入 chat 或启动 Claude Code 后，Claude Code 仍按已有设置正常请求模型。需要有效的账号访问权限。
 
@@ -24,7 +24,7 @@
 编辑 `~/.config/claude-text-guard/words.txt`，用 UTF-8 保存。每行一个字面词，较长的词优先，匹配时忽略大小写。空行和去除首尾空白后以 `#` 开头的行会被跳过。词表以明文存放，请放在同步盘、镜像和 Git 仓库之外。
 
 - 未创建词表时，插件仅使用内置规则。文件存在时，独立插件要求去重后有 **1–4096 个词条**。空文件、只有注释或超过上限都会使检查失败。修改后重启 `chat`。
-- 与[完整过滤器](../../README.zh-CN.md#私有词表)共用时，请使用不超过 256 KiB 的普通文件，避免符号链接。完整过滤器按有效行计数，重复行也占用名额。
+- 与[完整过滤器](../../docs/privacy.zh-CN.md#私有词表)共用时，请使用不超过 256 KiB 的普通文件，避免符号链接。完整过滤器按有效行计数，重复行也占用名额。
 
 ## 凭据检测
 
@@ -74,6 +74,6 @@
 
     ./tests/check-offline.sh
 
-在本机 Claude Code 2.1.354 通过了原生提交拦截、自动替换、Read、Bash 和多轮会话模拟测试。结果仅覆盖这些测试路径。`/clear`、旧会话复查和显示还原由[完整原生模式的独立测试](../../README.zh-CN.md#claude-code-测试)覆盖。
+在本机 Claude Code 2.1.354 通过了原生提交拦截、自动替换、Read、Bash 和多轮会话模拟测试。结果仅覆盖这些测试路径。`/clear`、旧会话复查和显示还原由[完整原生模式的独立测试](../../docs/development.zh-CN.md#claude-code-测试)覆盖。
 
 [Claude Code 钩子规范](https://code.claude.com/docs/en/hooks) 和 [Magpie 官方本地脱敏说明](https://usemagpie.ai/docs/zh/masking) 介绍了两者的实现区别及限制。
