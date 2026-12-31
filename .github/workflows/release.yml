@@ -28,6 +28,7 @@ jobs:
       publish: ${{ steps.verify.outputs.publish }}
       pin: ${{ steps.verify.outputs.pin }}
       digest: ${{ steps.verify.outputs.digest }}
+      models_digest: ${{ steps.verify.outputs.models_digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -58,10 +59,9 @@ jobs:
           python3 -I test/test_sync.py
           python3 -IB test/ssh_tasks.py
           if [[ -n "$NEW" && "$NEW" != "$old" ]]; then
-            cp magpie.lock.json "$RUNNER_TEMP/old.json"
             ./magpie update "$NEW"
-            if diff -q <(jq -S .files "$RUNNER_TEMP/old.json") <(jq -S .files magpie.lock.json); then
-              echo "No changes in selected packages"
+            if [[ $(jq -r .commit magpie.lock.json) == "$old" ]]; then
+              echo "No changes in selected packages or models"
               exit 0
             fi
           else
@@ -75,6 +75,7 @@ jobs:
           node test/native.mjs
           echo "pin=$(jq -r .commit magpie.lock.json)" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum magpie.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "models_digest=$(sha256sum models.lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           version=$(.github/next-version.sh)
           [[ "$version" =~ ^v0[.]2[.][0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -104,10 +105,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Independently reconstruct the tested lock
+      - name: Independently reconstruct the tested locks
         env:
           PIN: ${{ needs.verify.outputs.pin }}
           EXPECTED: ${{ needs.verify.outputs.digest }}
+          EXPECTED_MODELS: ${{ needs.verify.outputs.models_digest }}
         run: python3 -I .github/repin.py
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

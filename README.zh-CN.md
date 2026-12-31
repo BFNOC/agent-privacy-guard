@@ -202,7 +202,7 @@ python3 -I test/deploy.py
 python3 -I plugins/claude-code/tests/test_guard.py
 
 ./magpie check
-# 检查差异后，设置 SHA 为上游完整的 40 位提交号
+# 将 SHA 设为上游完整的 40 位提交号
 ./magpie trial "$SHA"
 ./magpie update "$SHA"
 git diff --cached --submodule=short
@@ -210,11 +210,15 @@ git diff --cached --submodule=short
 
 执行 `./magpie trial`、`./magpie update` 或用 `./deploy` 安装新版本时，如果本机有 Node.js，会额外运行 `node test/native.mjs`。缺少 Node.js 时会提示跳过此项。
 
-建议在干净的独立工作目录中更新。试升级使用单独的镜像标签。正式更新在测试通过后暂存子模块指针和清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。Magpie 主许可证、内嵌数据或模型版本变化时，更新会暂停，需手动核对。第三方声明变更只有在新旧 SHA-256 值与 `magpie` 中已审核的记录匹配时才会自动放行。可选回环测试 `./test/claude-check` 和 `plugins/claude-code/tests/check-offline.sh` 也需要独立版 Linux Claude Code 和本机已缓存的 `python:3.11-slim` 镜像。
+建议在干净的独立工作目录中更新。试升级使用单独的镜像标签。正式更新在构建和测试通过后，才暂存子模块指针和有变化的清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。
+
+同步时会记录上游 `THIRD_PARTY_NOTICES` 的变化，自动测试所用代码、内嵌数据和模型版本的更新。模型仓库和文件路径不变时，会校验新版文件的大小和 SHA-256，再用候选权重跑文本脱敏和图片识别测试。模型文件结构不兼容、Magpie 主许可证与随包副本不一致、完整性校验或测试失败时，更新会停止。
+
+可选回环测试 `./test/claude-check` 和 `plugins/claude-code/tests/check-offline.sh` 也需要独立版 Linux Claude Code 和本机已缓存的 `python:3.11-slim` 镜像。
 
 ## 发版与部署
 
-[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。所用代码发生变化时，先构建、跑虚构样例，再由独立任务复算清单摘要，更新指针并发布带 SHA-256 的源码包。推送到 `main` 也会测试并发版，包括仅修改文档的提交。PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。定时或手动检查上游时，所用文件没有变化就会跳过发版。
+[GitHub Actions](.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。构建和虚构样例测试通过后，独立任务会重建源码和模型两份清单，分别核对摘要，再更新指针并发布带 SHA-256 的源码包。推送到 `main` 也会测试并发版，包括仅修改文档的提交。PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。定时或手动检查上游时，若所用文件和模型版本均未变化，就会跳过发版。仅第三方声明变更也会跳过发版。
 
 可选复验使用 `node test/inputs.mjs`（Node 24）和 `python3 -IB test/regions.py`（Noto Sans CJK SC 与 Pillow）。在独立目录中执行 `test/parity.py` 会按需启动空闲自动退出的服务。
 

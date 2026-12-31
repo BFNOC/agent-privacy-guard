@@ -189,7 +189,7 @@ python3 -I test/deploy.py
 python3 -I plugins/claude-code/tests/test_guard.py
 
 ./magpie check
-# Review the comparison, then substitute a full 40-character SHA.
+# Set SHA to the full 40-character upstream commit ID.
 ./magpie trial "$SHA"
 ./magpie update "$SHA"
 git diff --cached --submodule=short
@@ -197,11 +197,15 @@ git diff --cached --submodule=short
 
 When Node.js is available, `./magpie trial`, `./magpie update` and new installations through `./deploy` also run `node test/native.mjs` during testing. Without Node.js they report this test as skipped.
 
-Trial uses a separate image tag. Update stages the tested lock and Git pointer. If a submodule checkout exists, refresh it with `git submodule update` after reviewing local edits. Changes to model pins, embedded data or Magpie’s license require manual review. Third-party notice changes pass automatically only if the old and new SHA-256 hashes match a reviewed pair in `magpie`. Use a dedicated clean checkout for updates. Optional loopback tests `./test/claude-check` and `plugins/claude-code/tests/check-offline.sh` need the standalone Linux Claude binary and a cached `python:3.11-slim` image.
+Use a dedicated clean checkout for updates. Trial uses a separate image tag. Update stages the submodule pointer and changed lock files only after the build and tests pass. If you have a submodule checkout, check local edits before refreshing it with `git submodule update`.
+
+Sync logs changes to upstream `THIRD_PARTY_NOTICES` and automatically tests changes to selected code, embedded data and model revisions. For the same model repositories and files, it verifies the new sizes and SHA-256 hashes, then exercises text redaction and OCR with the candidate weights. Incompatible model layouts, a mismatch with the bundled Magpie license, failed integrity checks or failing tests stop the update.
+
+Optional loopback tests `./test/claude-check` and `plugins/claude-code/tests/check-offline.sh` need the standalone Linux Claude binary and a cached `python:3.11-slim` image.
 
 ## Releases and deployment
 
-[GitHub Actions](.github/workflows/release.yml) checks the Magpie default branch daily at **19:17 UTC** (03:17 in Singapore). Scheduled and manual upstream checks skip publication when the selected files are unchanged. An upstream tag or release alone does not trigger publication. Changes to the selected packages trigger a build and synthetic tests. An independent job reconstructs the lock, verifies its digest, updates the pointer and publishes a source archive with SHA-256. Pushes to `main` also test and release, including documentation changes. Pull requests only test. Disable the workflow to pause automatic upstream adoption. Tests cannot establish the safety of every upstream change.
+[GitHub Actions](.github/workflows/release.yml) checks the Magpie default branch daily at **19:17 UTC** (03:17 in Singapore). Scheduled and manual checks skip publication when the selected files and model pins are unchanged, including notice-only updates. An upstream tag or release alone does not trigger publication. After the build and synthetic tests pass, an independent job reconstructs both lock files, verifies their digests, updates the pointer and publishes a source archive with SHA-256. Pushes to `main` also test and release, including documentation changes. Pull requests only test. Disable the workflow to pause automatic upstream adoption. Tests cannot establish the safety of every upstream change.
 
 Optional tests include `node test/inputs.mjs` (Node 24) and `python3 -IB test/regions.py` (Noto Sans CJK SC and Pillow). The parity test starts an on-demand worker.
 

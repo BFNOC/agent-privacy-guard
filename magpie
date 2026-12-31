@@ -16,6 +16,7 @@ from zipfile import ZipFile, BadZipFile
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 LOCK = ROOT / "magpie.lock.json"
+MODEL_LOCK = ROOT / "models.lock.json"
 BASE = "https://github.com/yetone/magpie"
 IMPORT = b"github.com/BFNOC/agent-privacy-guard/internal/"
 UPSTREAM = b"github.com/yetone/magpie/internal/"
@@ -25,12 +26,6 @@ IMPORTED = re.compile(rb'^\s*(?:import\s+)?(?:[\w.]+\s+)?"' + re.escape(UPSTREAM
 EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
           "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
-# Reviewed THIRD_PARTY_NOTICES transitions (old SHA-256 -> new SHA-256).
-REVIEWED_NOTICES = {
-    # Public Suffix List is already attributed here. The desktop Inter font isn't shipped.
-    "d481e1e2d3b7a56d5ee85f1327775de9b3758c726a4f0a229e0fb7330414a15f":
-        "60d219a15e5729d852ae83836917ae8e9f08e41c47ea2e5b436c62998099ce13",
-}
 INPUTS = ("china.go", "china_test.go", "regions.txt", "go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
           "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES")
 LICENSES = ("province-city-china-MIT.txt", "Apache-2.0.txt", "Go-LICENSE", "claude-code-redact-MIT.txt", "MPL-2.0.txt", "Magpie-MIT.txt",
@@ -51,7 +46,7 @@ def revision(value):
 def fetch(url, dest, limit, digest=None):
     if dest.is_symlink():
         raise ValueError("refusing a symlink in cache")
-    if dest.is_file() and (not digest or sha(dest.read_bytes()) == digest):
+    if dest.is_file() and (not digest or (dest.stat().st_size == limit and sha(dest.read_bytes()) == digest)):
         return
     print("Downloading", dest.name, flush=True)
     dest.parent.mkdir(exist_ok=True, parents=True)
@@ -124,16 +119,65 @@ def check_link(current):
         raise ValueError("submodule pin disagrees with magpie.lock.json")
 
 
-def set_pin(lock):
+def set_pin(lock, models):
     if not (ROOT / ".git").exists():
         raise ValueError("run updates in a Git clone")
     rev = lock["commit"]
-    with NamedTemporaryFile("w", dir=ROOT, delete=False) as f:
-        f.write(json.dumps(lock, indent=2) + "\n")
-    os.replace(f.name, LOCK)
+    changed = {LOCK: lock}
+    if json.loads(MODEL_LOCK.read_text()) != models:
+        changed[MODEL_LOCK] = models
+    for path, data in changed.items():
+        with NamedTemporaryFile("w", dir=ROOT, delete=False) as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+        os.replace(f.name, path)
     subprocess.run(["git", "-C", ROOT, "update-index", "--add", "--cacheinfo",
                     "160000," + rev + ",third_party/magpie"], check=True)
-    subprocess.run(["git", "-C", ROOT, "add", "--", "magpie.lock.json"], check=True)
+    subprocess.run(["git", "-C", ROOT, "add", "--", *changed], check=True)
+
+
+def model_pins(models, guard, ocr):
+    """Read literal upstream pins as data, without running the upstream downloader."""
+    def field(source, name, pattern):
+        values = re.findall(r"^(?:var|const)\s+" + name + r"\s*=\s*" + pattern + r"[ \t]*$", source, re.M)
+        if len(values) != 1:
+            raise ValueError("incompatible upstream model declaration: " + name)
+        return values[0]
+
+    def rows(source, name, columns):
+        body = field(source, name, r"\[\]\w+\s*\{([\s\S]*?)^\}")
+        pattern = r"\{\s*" + r",\s*".join(columns) + r"\s*\},"
+        for line in body.strip().splitlines():
+            if not line.strip() or line.lstrip().startswith("//"):
+                continue
+            row = re.fullmatch(pattern, line.strip())
+            if not row:
+                raise ValueError("incompatible upstream model entry: " + name)
+            yield row.groups()
+
+    string, size = r'"([^"\n]+)"', r"([1-9][0-9]{0,8})"
+    rev, digest = r'"([0-9a-f]{40})"', r'"([0-9a-f]{64})"'
+    guard_repo = field(guard, "guardBase", r'"https://huggingface.co/([^"]+)/resolve/"')
+    guard_rev = field(guard, "guardRev", rev)
+    pins = []
+    for path, length, checksum in rows(guard, "guardFiles", (string, size, digest)):
+        pins.append((guard_repo, guard_rev, path, Path(path).name, length, checksum))
+    pins.extend(rows(ocr, "ocrFiles", (string, rev, string, string, size, digest)))
+
+    # A new version may change file contents, never the download source or mount path.
+    by_file = {name: (repo, version, path, int(length), checksum)
+               for repo, version, path, name, length, checksum in pins}
+    if len(pins) != len(by_file) or len(models) != len(pins) or set(by_file) != {m["file"] for m in models}:
+        raise ValueError("incompatible upstream model file set")
+    updated = []
+    for m in models:
+        repo, version, path, length, checksum = by_file[m["file"]]
+        if (repo, path) != (m["repo"], m["path"]) or length > (128 << 20):
+            raise ValueError("incompatible upstream model source or size: " + m["file"])
+        pin = dict(m, rev=version, size=length, sha256=checksum)
+        if version == m["rev"] and pin != m:
+            raise ValueError("model checksum or size changed at fixed revision: " + m["file"])
+        updated.append(pin)
+    return updated
 
 
 def snapshot(commit, models):
@@ -153,17 +197,13 @@ def snapshot(commit, models):
         files = sources([n[len(prefix):] for n in z.namelist() if n.startswith(prefix)], read)
         notices = {path: sha(read(path)) for path in NOTICES}
         if read("LICENSE") != (ROOT / "licenses/Magpie-MIT.txt").read_bytes():
-            raise ValueError("Magpie license changed; review licenses before updating")
+            raise ValueError("upstream LICENSE differs from the bundled Magpie license")
         if not EXTRAS.issubset(files):
             raise ValueError("upstream embedded data changed layout")
-        # A different model revision requires a separate, explicit lock review.
-        manifest = read("internal/pii/astrlink.go") + read("internal/pii/ocr.go")
-        for m in models:
-            if any(m[field].encode() not in manifest for field in ("sha256", "rev", "path")):
-                raise ValueError("upstream model pins changed; review models.lock.json")
+        pins = model_pins(models, read("internal/pii/astrlink.go").decode(), read("internal/pii/ocr.go").decode())
     lock = dict(commit=rev, notices=notices,
                 files={name: sha(files[name]) for name in sorted(files)})
-    return lock, files
+    return lock, files, pins
 
 
 def latest():
@@ -175,18 +215,19 @@ def latest():
 
 def candidate(old, rev, models):
     print(BASE + "/compare/" + old["commit"] + "..." + rev, flush=True)
-    new, files = snapshot(rev, models)
+    new, files, pins = snapshot(rev, models)
     before, after = old["notices"], new["notices"]
-    if before != after:
-        approved = REVIEWED_NOTICES.get(before.get("THIRD_PARTY_NOTICES"))
-        if approved is None or after != dict(before, THIRD_PARTY_NOTICES=approved):
-            raise ValueError("upstream license or third-party notices changed; manual review required")
+    if before.keys() != after.keys() or before["LICENSE"] != after["LICENSE"]:
+        raise ValueError("upstream license or notice layout mismatch")
+    if before["THIRD_PARTY_NOTICES"] != after["THIRD_PARTY_NOTICES"]:
+        print("Changed: THIRD_PARTY_NOTICES", before["THIRD_PARTY_NOTICES"], "->", after["THIRD_PARTY_NOTICES"], flush=True)
+    for previous, pin in zip(models, pins):
+        if previous != pin:
+            print("Changed:", pin["file"], previous["rev"], "->", pin["rev"], flush=True)
     for name in sorted(old["files"].keys() | new["files"].keys()):
         if old["files"].get(name) != new["files"].get(name):
             print("Changed:", name, flush=True)
-            if name in EXTRAS:
-                raise ValueError("embedded data changed; review attribution and model compatibility")
-    return new, files
+    return new, files, pins
 
 
 def docker_env():
@@ -196,27 +237,33 @@ def docker_env():
     return env
 
 
-def fingerprint():
-    return sha(b"".join(hashlib.sha256((ROOT / f).read_bytes()).digest()
-                              for f in (*INPUTS, "magpie", "adapters/preview.go", "adapters/preview_test.go", *("licenses/" + n for n in LICENSES))))
+def fingerprint(directory=ROOT):
+    paths = [directory / name for name in INPUTS]
+    paths.extend(ROOT / name for name in ("magpie", "adapters/preview.go", "adapters/preview_test.go"))
+    paths.extend(directory / "licenses" / name for name in LICENSES)
+    return sha(b"".join(hashlib.sha256(path.read_bytes()).digest() for path in paths))
 
 
 def locks(directory):
     return {name.upper() + "_LOCK": sha((directory / (name + ".lock.json")).read_bytes())
-            for name in ("magpie", "models")} | {"SOURCE_LOCK": fingerprint()}
+            for name in ("magpie", "models")} | {"SOURCE_LOCK": fingerprint(directory)}
 
 
-def model_files(models):
-    paths = []
+def model_files(models, stage=None):
     for m in models:
         name = m["file"]
         if not re.fullmatch(r"[a-zA-Z0-9_]+[.][a-z_]+", name):
             raise ValueError("unsafe model filename")
         cached = CACHE / "models" / name
         url = "https://huggingface.co/{repo}/resolve/{rev}/{path}".format(**m)
+        # Never replace weights mounted by the active runtime during a trial.
+        if stage is not None and cached.is_file() and not cached.is_symlink():
+            if cached.stat().st_size == m["size"]:
+                shutil.copyfile(cached, stage / name)
+            cached = stage / name
         fetch(url, cached, m["size"], m["sha256"])
-        paths.append(cached)
-    return paths
+        if stage is not None and cached != stage / name:
+            shutil.copyfile(cached, stage / name)
 
 
 def use_image(image, current, models):
@@ -236,11 +283,12 @@ def use_image(image, current, models):
 
 
 def build(lock, files, models, runtime=False):
-    tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint()[:12]
     with TemporaryDirectory() as temp:
         stage = Path(temp)
         for name in INPUTS:
             shutil.copyfile(ROOT / name, stage / name)
+        if json.loads((stage / MODEL_LOCK.name).read_text()) != models:
+            (stage / MODEL_LOCK.name).write_text(json.dumps(models, indent=2) + "\n")
         (stage / "magpie.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
         (stage / "licenses").mkdir()
         for name in LICENSES:
@@ -256,16 +304,16 @@ def build(lock, files, models, runtime=False):
             if adapter.exists():
                 raise ValueError("upstream conflicts with the request preview adapter")
             shutil.copyfile(ROOT / "adapters" / name, adapter)
-        command = ["docker", "build", "-t", tag]
         if runtime:
             tag = "local/agent-privacy-guard:runtime"
             command = ["docker", "build", "--target", "runtime", "-t", tag]
             for key, digest in locks(stage).items():
                 command.extend(["--build-arg", key + "=" + digest])
         else:
+            tag = "local/agent-privacy-guard:" + lock["commit"][:12] + "-" + fingerprint(stage)[:12]
+            command = ["docker", "build", "-t", tag]
             (stage / "models").mkdir()
-            for cached in model_files(models):
-                shutil.copyfile(cached, stage / "models" / cached.name)
+            model_files(models, stage / "models")
         subprocess.run([*command, "."], cwd=stage, env=docker_env(), check=True)
     if runtime:
         print("Built", tag, "without weights", flush=True)
@@ -291,23 +339,23 @@ def main():
         print("Latest:", head)
         print("Up to date" if head == current else BASE + "/compare/" + current + "..." + head)
         return
-    models = json.loads((ROOT / "models.lock.json").read_text())
+    models = json.loads(MODEL_LOCK.read_text())
     if args.command == "use-image":
         use_image(args.commit, current, models)
         return
     if args.command in ("build", "runtime"):
-        lock, files = snapshot(current, models)
-        if lock != old:
+        lock, files, pins = snapshot(current, models)
+        if lock != old or pins != models:
             raise ValueError("upstream checksum mismatch; refusing build")
     else:
         rev = revision(args.commit)
         if rev == current or rev[:12] == current[:12]:
             raise ValueError("choose a different revision with a distinct image tag")
-        lock, files = candidate(old, rev, models)
-        if args.command == "update" and lock["files"] == old["files"]:
-            print("No changes in selected packages.")
+        lock, files, pins = candidate(old, rev, models)
+        if args.command == "update" and lock["files"] == old["files"] and pins == models:
+            print("No changes in selected packages or models.")
             return
-    build(lock, files, models, args.command == "runtime")
+    build(lock, files, pins, args.command == "runtime")
     if args.command in ("trial", "update"):
         # Run the exact launcher against a temporary lock; keep the active pin intact.
         with TemporaryDirectory() as temp:
@@ -326,8 +374,8 @@ def main():
         else:
             print("Node unavailable. Skipped native Mod unit tests.", file=sys.stderr)
         if args.command == "update":
-            set_pin(lock)
-            print("Staged lock and submodule. Review git diff --cached before committing.")
+            set_pin(lock, pins)
+            print("Staged tested locks and submodule.")
         else:
             print("Trial passed. Active pin unchanged.")
 

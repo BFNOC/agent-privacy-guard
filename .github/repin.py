@@ -11,8 +11,9 @@ tools["check_link"](old["commit"])
 pin = tools["revision"](os.environ["PIN"])
 if old["commit"] != pin:
     models = json.loads(Path("models.lock.json").read_text())
-    lock, _ = tools["candidate"](old, pin, models)
-    tools["set_pin"](lock)
-actual = hashlib.sha256(Path("magpie.lock.json").read_bytes()).hexdigest()
-if actual != os.environ["EXPECTED"]:
-    raise SystemExit("Refusing to release an untested lock")
+    lock, _, pins = tools["candidate"](old, pin, models)
+    tools["set_pin"](lock, pins)
+for filename, expected in (("magpie.lock.json", "EXPECTED"), ("models.lock.json", "EXPECTED_MODELS")):
+    actual = hashlib.sha256(Path(filename).read_bytes()).hexdigest()
+    if actual != os.environ[expected]:
+        raise SystemExit("Refusing to release an untested " + filename)
