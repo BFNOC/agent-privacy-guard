@@ -131,7 +131,34 @@ var imageModel = sync.OnceValue(func() *ppocr.Reader {
 	return r
 })
 
-func process(mode byte, list, data []byte) (out []byte, failure string) {
+// Keep the detector active for overlapping categories and dictionary terms.
+// Warn is Magpie's per-kind pass-through action, applied before replacement.
+var categories = map[string][]string{
+	"region": {"REGION"}, "address": {"ADDRESS"}, "school": {"SCHOOL"}, "name": {"PERSON"},
+	"identity": {"ID_CARD", "SSN", "PASSPORT"}, "bank_card": {"BANK_CARD", "IBAN", "ACCOUNT"},
+	"phone": {"PHONE"}, "email": {"EMAIL"}, "password": {"PASSWORD"},
+	"api_key": {"API_KEY", "TOKEN", "SECRET"}, "other_personal": {"BIRTHDAY", "MAC", "SERIAL"},
+}
+
+func options(disabled string) redact.Options {
+	opts := redact.Options{Secrets: true, Personal: true, WordsAnyCase: true, MinScore: guard.MinScore, NamesByModel: true}
+	addLocalRules(&opts)
+	if disabled != "" {
+		opts.Actions = map[string]string{}
+		for _, category := range strings.Split(disabled, ",") {
+			kinds, ok := categories[category]
+			if !ok {
+				stop("invalid masking settings")
+			}
+			for _, kind := range kinds {
+				opts.Actions[kind] = redact.Warn
+			}
+		}
+	}
+	return opts
+}
+
+func process(mode byte, list, data []byte, disabled string) (out []byte, failure string) {
 	defer func() {
 		if e := recover(); e != nil {
 			out, failure = nil, "processing failed"
@@ -140,8 +167,7 @@ func process(mode byte, list, data []byte) (out []byte, failure string) {
 			}
 		}
 	}()
-	opts := redact.Options{Secrets: true, Personal: true, WordsAnyCase: true, MinScore: guard.MinScore, NamesByModel: true}
-	addLocalRules(&opts)
+	opts := options(disabled)
 	if len(list) > 0 {
 		opts.Words = dictionary(list)
 	}
@@ -250,7 +276,7 @@ func main() {
 	if mode == 'T' {
 		limit = maxText
 	}
-	result, problem := process(mode, words, read(os.Stdin, limit))
+	result, problem := process(mode, words, read(os.Stdin, limit), "")
 	if problem != "" {
 		fail(problem)
 	}

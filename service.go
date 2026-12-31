@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -86,20 +87,26 @@ func (s *service) control(mode byte, w io.Writer) bool {
 	return respond(w, state, "")
 }
 
-// Header: APG1, operation, dictionary length, input length (uint32 BE).
+// Header: magic, operation, dictionary length, input length (uint32 BE).
+// APG2 prefixes the dictionary with a bounded line of disabled categories.
 // A socket client waits for '+' before writing any body. Pipe mode needs no handshake.
 func exchange(r io.Reader, w io.Writer, s *service) bool {
 	var head [13]byte
-	if _, err := io.ReadFull(r, head[:]); err != nil || string(head[:4]) != "APG1" {
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return false
+	}
+	custom := string(head[:4]) == "APG2"
+	if !custom && string(head[:4]) != "APG1" {
 		return false
 	}
 	mode := head[4]
 	words := binary.BigEndian.Uint32(head[5:9])
 	size := binary.BigEndian.Uint32(head[9:])
-	if s != nil && (mode == '?' || mode == 'R' || mode == 'X') && words == 0 && size == 0 {
+	if !custom && s != nil && (mode == '?' || mode == 'R' || mode == 'X') && words == 0 && size == 0 {
 		return s.control(mode, w)
 	}
-	if words > maxWords || size == 0 || size > maxImage {
+	const maxPolicy = 256
+	if words > maxWords+maxPolicy || (!custom && words > maxWords) || size == 0 || size > maxImage {
 		return false
 	}
 	switch mode {
@@ -116,7 +123,7 @@ func exchange(r io.Reader, w io.Writer, s *service) bool {
 			return false
 		}
 	case 'C':
-		if words != 0 {
+		if custom || words != 0 {
 			return false
 		}
 	case 'I':
@@ -148,7 +155,15 @@ func exchange(r io.Reader, w io.Writer, s *service) bool {
 	if _, err := io.ReadFull(r, data); err != nil {
 		return false
 	}
-	out, problem := process(mode, list, data)
+	var disabled string
+	if custom {
+		i := bytes.IndexByte(list, '\n')
+		if i <= 0 || i >= maxPolicy || len(list)-i-1 > maxWords || (mode == 'S' && i+1 == len(list)) {
+			return false
+		}
+		disabled, list = string(list[:i]), list[i+1:]
+	}
+	out, problem := process(mode, list, data, disabled)
 	if conn, ok := w.(net.Conn); ok {
 		conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	}

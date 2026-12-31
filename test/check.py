@@ -21,6 +21,8 @@ sample = Image.open(io.BytesIO(png)).convert("RGB")
 
 def run(*args, src=b"", ok=True):
     start = time.monotonic()
+    if args[0] in ("text", "image") and "--profile" not in args:
+        args = (*args, "--profile", "full")
     result = subprocess.run([str(launcher), "--mode", "once", *args], input=src, capture_output=True,
                             cwd=root, timeout=170)
     assert (result.returncode == 0) == ok, (args, result.returncode, result.stderr[:180])
@@ -72,6 +74,13 @@ with tempfile.TemporaryDirectory() as td:
     validate(Image.open(dest),False)
     dest.unlink()
     print("PASS without dictionary, school, campus, teacher, phone and email masked",flush=True)
+    run("image","--no-words","--profile","region","--mask","phone","-o",dest,src=png)
+    rgb=Image.open(dest).convert("RGB")
+    assert rgb.crop(rects["phone"]).getextrema()==((0,0),(0,0),(0,0))
+    for field in ("email","teacher","neutral"):
+        assert rgb.crop(rects[field]).tobytes()==sample.crop(rects[field]).tobytes()
+    dest.unlink()
+    print("PASS region profile with phone masking preserves the teacher and email pixels",flush=True)
     marker=tmp/"collision.txt"
     marker.write_text("TERM\n")
     assert run("text","-w",marker,src=b"TERM")[0].startswith(b"{{TERM_")

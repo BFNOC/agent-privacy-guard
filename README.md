@@ -31,6 +31,41 @@ Use a **new** output path. The launcher refuses to overwrite files. To keep sens
 | `./privacy cover -i input.png -o layout.png` | Black out all **recognized** text boxes. |
 | `./claude-preview test/terms.txt < test/prompt.txt` | Preview agent text mode with a sample dictionary. No client starts. |
 
+### Choose what to mask
+
+The default `full` profile preserves the previous behavior. To let an agent use a password while still masking API keys and tokens, use `--profile full --unmask password`. Try a synthetic preview first.
+
+```sh
+printf '%s\n' '我在深圳，密码123456，姓名：林示例' | ./privacy agent preview --profile full --unmask password
+./privacy agent claude --native --profile personal
+./privacy agent codex --profile region
+```
+
+| Profile | Masked categories | Categories left visible |
+|---|---|---|
+| `full` | Standard location, personal data and credential detectors | No extra exceptions |
+| `personal` | Locations, addresses and personal data | Passwords, API keys, tokens and generic credentials classified as `SECRET` |
+| `region` | Countries, regions, place names and addresses | The same exceptions as `personal`, plus names, schools, IDs, payment details, phone numbers, email and other personal data |
+
+**Unmasked values can reach model providers, history and tool arguments in plaintext.** The same choices apply to prompts, supported tool results and history checks. They do not log into SSH. Dictionary entries and independently detected private keys still apply. Another enabled detector can mask overlapping text. Detection can miss or misclassify values.
+
+Use repeatable `--mask CATEGORY` or `--unmask CATEGORY` with `text`, `image` or `agent`. Available categories are `region` (including country), `address`, `name`, `school`, `identity`, `bank_card` (including accounts), `phone`, `email`, `other_personal` (birthdays, MAC addresses and serial numbers), `password` and `api_key` (including tokens and generic secrets). Image hits cover entire lines. With phone, ID or bank card masking enabled, an unclassified run of six or more digits can also trigger masking. `cover` always masks all recognized text.
+
+Save preferences in `~/.config/agent-privacy-guard/privacy.json` to keep your usual launch command. This example allows passwords only for Claude, including Agent Hub's `claudedp` shortcut. Codex, other clients, standalone text and image filtering keep the `full` profile.
+
+```json
+{
+  "profile": "full",
+  "clients": {
+    "claude": {"mask": {"password": false}}
+  }
+}
+```
+
+Top-level `profile` and `mask` settings apply to all clients. Under `clients`, use a client name such as `claude` or `codex`. A client-specific `mask` overrides individual defaults. A client-specific `profile` starts fresh from that preset. Test Claude's settings with `./privacy agent claude --preview` or `claudedp --preview`. The generic `./privacy agent preview` uses only the top-level settings.
+
+Keep credentials out of this file. An explicit `--profile` replaces the saved configuration. Command-line category switches apply last. Restart clients after changing the file. In Claude Native, `/privacy` lists the exceptions. Use a matching filter image and update both ends of a `remote` connection for custom policies.
+
 ### Private dictionary
 
 For `text` and `image`, local modes read `~/.config/claude-text-guard/words.txt` if it exists. Use `-w FILE` to choose another file or `--no-words` to skip it. Include full names and aliases. The model alone missed a school name in our synthetic example.
@@ -121,7 +156,7 @@ Claude Code is the primary integration. In a terminal, send one line per turn an
 | `agy` | One streamed JSON request, final successful response only | No native support in this launcher |
 | `grok` | One in-memory prompt file on Linux | No native support in this launcher |
 
-Text mode accepts up to 64 KiB of UTF-8. All six adapters pass raw prompts directly to the same local Magpie detector, including AstrLink Guard and the Chinese rule pack. Independent Python credential expressions no longer pre-process or post-process code. Pi and OpenCode reuse only an identical first prefiltered input. Claude rechecks visible history and submissions with rules only. Tool outputs and attachments are separate inputs. Keep credentials out of prompts and the dictionary.
+Text mode accepts up to 64 KiB of UTF-8. All six adapters pass raw prompts directly to the same local Magpie detector, including AstrLink Guard and the Chinese rule pack. Independent Python credential expressions no longer pre-process or post-process code. Pi and OpenCode reuse only an identical first prefiltered input. Claude rechecks visible history and submissions with rules only. Tool outputs and attachments are separate inputs. Keep credentials out of the dictionary. To keep an SSH password local, use the optional SSH tool below and enter it at the terminal prompt.
 
 ### Chinese privacy rules
 
@@ -148,13 +183,13 @@ Create `~/.config/claude-text-guard/words.txt` outside the workspace with mode `
 For `I am CitrusTower`, the [Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) submits text like `I am {{TEMP_abcdefghijklmnop}}`. The Mod assigns random labels after the offline scan. The same spelling reuses its label within a session. If a broader redaction covers a name, that occurrence stays masked. When the assistant echoes that alias, the local reply display can show the name. The in-memory mapping is lost on restart, including when resuming history. Tool arguments, file writes and stored messages get no restoration. Replies containing links or markup may retain aliases.
 
 - Startup checks Claude Code (2.1.354 or later), both plugins and the local filter. Without a dictionary only the rules and model apply. If the dictionary becomes unavailable, normal submissions stop. Restart after changes. Model scans are limited to 64 KiB and rule-only context batches to 512 KiB. Each filter call by the Mod can take up to 120 seconds, queueing included. A failure or timeout can block the turn or withhold content. Withheld content and refused prompts [state the reason](plugins/claude-native/README.md#when-content-is-withheld).
-- Use plain names in the dictionary. Detected credentials and email addresses receive one-way masks. Attachments on the submit event are refused. Selected tool results are filtered and some initial context gets a rules-only pass. `--preview` uses the separate text mode with different placeholders.
+- Use plain names in the dictionary. By default, detected credentials and email addresses receive one-way masks. Attachments on the submit event are refused. Selected tool results are filtered and some initial context gets a rules-only pass. `--preview` uses the separate text mode with different placeholders.
 - `/clear` discards display aliases. A client attachment disables restoration for the rest of the process. Sensitive command arguments and direct file edits containing placeholders are refused. Shell and external tools can still write literal labels.
 - Before each model step, local rules check the visible messages, including resumed history. A detected raw term, visible media, unreadable messages or oversized history can stop the step. Tool arguments, such as Bash commands and Edit content, are not checked. Try `/clear` for a fresh session. The Mod cannot see every field of the final request. Direct CLI additions such as `--append-system-prompt` can bypass it. The launcher refuses this option. See [coverage and limits](plugins/claude-native/README.md).
 
 ### Approve SSH tasks in your terminal
 
-Verify the server's host key independently and save it in `~/.ssh/known_hosts`. Run `./privacy agent claude --native` in a local terminal. Look for `SSH ready` in `/privacy`. No task profile is needed. Give Claude the full address and keep the password out of chat.
+The `ssh_task` tool is off by default and independent of both the masking profile and `--tasks`. To use it, verify the server's host key independently and save it in `~/.ssh/known_hosts`. Run `./privacy agent claude --native --ssh-task` in a local terminal. Look for `SSH ready` in `/privacy`. No task profile is needed. Give Claude the full address and keep the password out of chat.
 
 > Use ssh_task as demo on 192.0.2.10 in /srv/app. Check docker compose ps and docker compose logs --tail 5. Propose both commands together.
 

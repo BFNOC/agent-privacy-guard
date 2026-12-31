@@ -298,6 +298,13 @@ def build(lock, files, models, runtime=False):
             dst.parent.mkdir(exist_ok=True, parents=True)
             if name.endswith(".go"):
                 data = data.replace(UPSTREAM, IMPORT)
+            if name == "internal/redact/redact.go":
+                # Classify ambiguous SECRET hits while byte offsets are still
+                # available. Stop on upstream drift instead of ignoring a switch.
+                seam = b"return apply(raw, found, put, o)"
+                if data.count(seam) != 1:
+                    raise ValueError("review Magpie preview category integration")
+                data = data.replace(seam, b"return apply(raw, apgCategories(raw, found, o), put, o)")
             dst.write_bytes(data)
         for name in ("preview.go", "preview_test.go"):
             adapter = stage / "internal/redact" / ("apg_" + name)

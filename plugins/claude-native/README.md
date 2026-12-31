@@ -8,7 +8,11 @@ Run `./privacy agent claude --native` from the [full project](../../README.md#cl
 2. Run `/privacy` before entering private text. Expect `APG ready · dictionary loaded`. If the command is missing or the check fails, exit. Without a dictionary, only built-in rules and the model apply. Restart after changing the file.
 3. Try `I am CitrusTower` with `CitrusTower` in the dictionary. An ordinary prompt can become `I am {{TEMP_abcdefghijklmnop}}`. The reply can show the original name locally if the assistant echoes the exact label. `./privacy agent claude --preview` uses the same detector, with one-way labels, and cannot test display restoration.
 
-The full installation uses the local Magpie detector and the Chinese rule pack. Detected credentials and email addresses receive one-way masks. Keep them out of the dictionary.
+The full installation uses the local Magpie detector and the Chinese rule pack. By default, detected credentials and email addresses receive one-way masks. Keep them out of the dictionary.
+
+## Choose a masking profile
+
+Run `./privacy agent claude --native --profile full --unmask password` to allow passwords while keeping token and API key masking. The broader `personal` and `region` profiles also pass API keys and tokens. **Unmasked content can reach the model provider and local history in plaintext.** Check `/privacy` for the active exceptions. The launcher shares these choices with prompt handling, tool results, history checks and the optional broker. Restart after editing [saved masking settings](../../README.md#choose-what-to-mask).
 
 ## Where text goes
 
@@ -25,7 +29,7 @@ The full installation uses the local Magpie detector and the Chinese rule pack. 
 
 ## SSH tasks
 
-Start `./privacy agent claude --native` from a local Linux terminal. Check `/privacy` for `SSH ready`. This feature needs `/usr/bin/ssh`, `/usr/bin/python3` and the executable `ssh_task.py` included with the Mod. It is unavailable in piped, shared and subagent sessions. Launch Claude directly or through an `exec` wrapper. The broker verifies the invoking process and allows a `/bin/sh` intermediary for terminal approval only. The launcher starts a local broker automatically. No task profile or network listener is needed.
+SSH tasks are off by default. Start `./privacy agent claude --native --ssh-task` from a local Linux terminal. Check `/privacy` for `SSH ready`. This feature needs `/usr/bin/ssh`, `/usr/bin/python3` and the executable `ssh_task.py` included with the Mod. It is unavailable in piped, shared and subagent sessions. Launch Claude directly or through an `exec` wrapper. The broker verifies the invoking process and allows a `/bin/sh` intermediary for terminal approval only. No task profile or network listener is needed. The separate `--tasks` flag alone enables only named development tasks.
 
 1. Verify the host key independently and save it in `~/.ssh/known_hosts`. Use a full IP address or DNS name, an account name and an absolute remote working directory. Only this user file is consulted. Unknown or changed host keys prevent login. A hostname masked by the dictionary cannot be used as a target. The client ignores SSH configuration files, aliases, jump hosts and existing multiplexed sessions. Agent forwarding and port forwarding are disabled.
 2. Ask Claude to “Use ssh_task on 192.0.2.10 as demo in /srv/app. Check docker compose ps, then docker compose logs --tail 5. Propose both up front.” The provider sees the target and arguments. **Keep passwords out of prompts and commands.** A one-way password mask cannot be used to log in. The tool never restores secrets in Bash.

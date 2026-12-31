@@ -80,6 +80,9 @@ def send(fd, message, expect):
 
 
 def exercise():
+    policy = home / ".config/agent-privacy-guard/privacy.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text('{"clients":{"claude":{"mask":{"password":false}}}}')
     pid, fd = pty.fork()
     if not pid:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 43, 120, 0, 0))
@@ -87,7 +90,12 @@ def exercise():
     try:
         drain(fd, 18, "❯")
         drain(fd, .65)
-        send(fd, "/privacy", "APG ready")
+        send(fd, "/privacy", "unmasked: password")
+        send(fd, "profile-fixture 密码123456 深圳 token=MagicApiKey02767", "TEST_OK")
+        body = check_requests()
+        assert "密码123456" in body and "深圳" not in body and "MagicApiKey02767" not in body
+        assert "mcp__agent-privacy-guard__ssh_task" not in body
+        print("PASS saved Claude password opt-out, region and token masking, SSH off by default", flush=True)
         code = 'const apiKey = process.env.API_KEY; password = os.getenv("APP_PASSWORD"); const h = `Bearer ${token}`'
         send(fd, code + " 13800000000 广东 深圳 星灯市晨风小学 林老师", "TEST_OK")
         payload = json.dumps(calls, ensure_ascii=False)
@@ -131,6 +139,7 @@ def exercise():
         except ProcessLookupError:
             pass
         os.close(fd)
+        policy.unlink()
 
 
 try:

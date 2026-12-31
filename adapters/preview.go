@@ -1,5 +1,5 @@
-// Staged inside Magpie's redact package. Use Preview's detector and options
-// unchanged. Only placeholder lifetimes and local UI metadata differ.
+// Staged inside Magpie's redact package. Share Preview's detectors and apply
+// per-request masking choices before it resolves overlapping matches.
 package redact
 
 import (
@@ -14,6 +14,30 @@ import (
 type TermSpan struct {
 	Tag           string
 	Start, Length int
+}
+
+// Magpie calls a password in a URL or after 密码 PASSWORD, but an assignment
+// such as DB_PASSWORD=... and overlapping model hits can both be SECRET.
+// Use its own label parser. Leave explicit API_KEY and TOKEN matches intact.
+func apgCategories(s string, found []span, o Options) []span {
+	if o.Actions["PASSWORD"] == o.Actions["SECRET"] {
+		return found
+	}
+	passwords := make(map[int]bool)
+	for _, f := range found {
+		if f.kind == "PASSWORD" {
+			passwords[f.start] = true
+		}
+	}
+	for i, f := range found {
+		if f.kind == "SECRET" {
+			kind, _, _ := labelBefore(s, f.start)
+			if passwords[f.start] || kind == password {
+				found[i].kind = "PASSWORD"
+			}
+		}
+	}
+	return found
 }
 
 func PreviewChecked(s string, o Options, native bool) (string, string, []TermSpan) {

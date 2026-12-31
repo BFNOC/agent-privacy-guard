@@ -18,7 +18,6 @@ ADAPTERS = HERE.parent
 ROOT = ADAPTERS.parent
 PLUGIN = ROOT / "plugins/claude-code"
 LIMIT = 64 << 10
-CLIENTS = ("claude", "codex", "pi", "opencode", "grok", "agy")
 
 
 class Filter:
@@ -96,7 +95,10 @@ def claude_mod(plugin, env):
                      Path.cwd() / ".claude/settings.local.json"):
         if settings.is_file():
             try:
-                disabled = json.loads(settings.read_text(encoding="utf-8-sig")).get("disableAllHooks")
+                config_data = json.loads(settings.read_text(encoding="utf-8-sig"))
+                if "APG_UNMASK" in (config_data.get("env") or {}):
+                    raise SystemExit("Set masking options in privacy.json or the launcher, outside Claude settings.")
+                disabled = config_data.get("disableAllHooks")
             except (AttributeError, ValueError):
                 raise SystemExit("Could not verify hook settings. Check settings.json before using native mode.")
             if disabled is not None and disabled is not False:
@@ -118,7 +120,7 @@ def claude_mod(plugin, env):
     return ["--plugin-dir", str(mod)]
 
 
-def native(agent, plugin=PLUGIN, preview=HERE, tasks=None):
+def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False):
     if agent not in ("claude", "pi", "opencode"):
         raise SystemExit("Native integration unavailable. Use the default text mode.")
     mod = plugin.parent / "claude-native"
@@ -126,10 +128,9 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None):
     helpers = all((mod / f).is_file() for f in ("tasks.py", "ssh_task.py"))
     if tasks is not None and not helpers:
         raise SystemExit("Missing local task helper. Check the Claude Native installation.")
-    ssh = (terminal and helpers and all(os.access(path, os.X_OK)
-           for path in ("/usr/bin/ssh", "/usr/bin/python3", mod / "ssh_task.py")))
-    if terminal and not ssh:
-        print("SSH tasks unavailable. Check OpenSSH, /usr/bin/python3 and the installed task helpers.", file=sys.stderr)
+    if ssh and not (terminal and helpers and all(os.access(path, os.X_OK)
+                   for path in ("/usr/bin/ssh", "/usr/bin/python3", mod / "ssh_task.py"))):
+        raise SystemExit("--ssh-task needs a local terminal, OpenSSH, /usr/bin/python3 and the task helpers.")
     if tasks is not None or ssh:
         # Remove task credentials before the first client version/validation probe.
         broker = runpy.run_path(str(mod / "tasks.py"))
@@ -144,12 +145,7 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None):
         if tasks is not None:
             broker["prompt_values"](profile)
         if tasks is not None or ssh:
-            try:
-                env["APG_TASK_BROKER"] = broker["start"](profile, env)
-            except (OSError, SystemExit):
-                if tasks is not None:
-                    raise
-                print("SSH tasks unavailable. Continuing with the native privacy filter.", file=sys.stderr)
+            env["APG_TASK_BROKER"] = broker["start"](profile, env)
     print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
     os.execvpe(cmd[0], cmd, env)
 
@@ -205,27 +201,36 @@ def reply(agent, result):
 
 
 def main():
+    engine = runpy.run_path(str(ROOT / "privacy"))
     p = argparse.ArgumentParser(prog="privacy agent", description=__doc__, allow_abbrev=False)
-    p.add_argument("client", choices=(*CLIENTS, "preview"))
+    p.add_argument("client", choices=(*engine["CLIENTS"], "preview"))
     group = p.add_mutually_exclusive_group()
     group.add_argument("--preview", action="store_true", help="local text preview only, no client needed")
     group.add_argument("--native", action="store_true", help="selected hooks only, Claude Code, Pi or OpenCode")
     group.add_argument("--mask-output", action="store_true", help="filter final stdout locally before display")
     p.add_argument("--tasks", metavar="PROFILE", help="enable local named tasks for claude --native")
+    p.add_argument("--ssh-task", action="store_true", help="enable the optional SSH tool for claude --native")
     p.add_argument("--words", type=Path, help="override the dictionary for local preview")
+    engine["policy_options"](p)
     args = p.parse_args()
     if args.words is not None and args.client != "preview":
         p.error("--words is for local preview only")
     client = args.client
     if args.tasks is not None and (client != "claude" or not args.native):
         p.error("--tasks requires claude --native")
+    if args.ssh_task and (client != "claude" or not args.native):
+        p.error("--ssh-task requires claude --native")
     if client == "preview" and (args.native or args.mask_output):
         p.error("preview only reads stdin")
     preview = args.preview or client == "preview"
     if not preview and not shutil.which(client):
         raise SystemExit(f"Install {client} first or use --preview.")
+    disabled = engine["policy"](args)
+    os.environ["APG_UNMASK"] = disabled
+    if disabled:
+        print("Masking disabled for " + disabled + ". Plaintext may reach the provider and history.", file=sys.stderr)
     if args.native:
-        return native(client, tasks=args.tasks)
+        return native(client, tasks=args.tasks, ssh=args.ssh_task)
     guard = Filter(args.words)
     chat = sys.stdin.isatty() and client == "claude" and not preview
     session = str(uuid.uuid4()) if chat else None

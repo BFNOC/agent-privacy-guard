@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import pty
 import re
 import runpy
 import shutil
@@ -104,6 +105,15 @@ if client == "claude" and flags.count("--plugin-dir") == 2:
     assert Path(flags[-1], "hooks/register.js").is_file()
     assert os.environ["APG_REQUIRE_WORDS"] == "1"
     assert "APG_PREPARED_SHA256" not in os.environ
+    assert ("APG_TASK_BROKER" in os.environ) == ("EXPECT_SSH" in os.environ)
+    if "EXPECT_SSH" in os.environ:
+        import subprocess
+        def call(body):
+            return json.loads(subprocess.check_output([sys.executable, "-IB", Path(flags[-1]) / "tasks.py", "call"],
+                                                      input=json.dumps(body).encode()))
+        opened = call({"open": True})
+        assert opened["ssh"] and not opened["tasks"]
+        assert call({"key": opened["key"], "close": True})["closed"]
     print("native")
     sys.exit(0)
 if client == "grok":
@@ -161,6 +171,65 @@ else:
         return proc.stdout
 
     try:
+        # Exercise the actual launcher in a terminal, where the SSH broker
+        # used to start even without the user requesting it.
+        master, slave = pty.openpty()
+        try:
+            for extra in ([], ["--ssh-task"]):
+                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"])
+                if extra:
+                    env["EXPECT_SSH"] = "1"
+                proc = subprocess.run([app / "privacy", "agent", "claude", "--native", *extra], cwd=home,
+                                      env=env, stdin=slave, stdout=slave, stderr=slave, timeout=50)
+                assert proc.returncode == 0 and called.read_text() == "claude"
+                called.unlink()
+        finally:
+            os.close(slave)
+            os.close(master)
+        run("claude", "--ssh-task", ok=False)
+        run("claude", "--native", "--ssh-task", ok=False)
+        run("pi", "--native", "--ssh-task", ok=False)
+        print("PASS SSH broker requires explicit opt-in and a Claude Native terminal")
+
+        fixture = "demo_42 测试词甲 深圳 姓名：林示例 密码123456 token=MagicApiKey02767".encode()
+        for name in clients:
+            masked = run(name, "--preview", "--profile", "personal", "--mask", "api_key", data=fixture).decode()
+            assert "密码123456" in masked and not any(s in masked for s in ("测试词甲", "深圳", "林示例", "MagicApiKey"))
+        config = home / ".config/agent-privacy-guard/privacy.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"profile":"region","mask":{"api_key":true}}')
+        masked = run("preview", data=fixture).decode()
+        assert "密码123456" in masked and "林示例" in masked and "MagicApiKey" not in masked
+        assert "深圳" not in masked and "测试词甲" not in masked
+        assert "123456" not in run("preview", "--mask", "password", data=fixture).decode()
+        assert "林示例" not in run("preview", "--profile", "full", data=fixture).decode()
+        config.write_text('{"clients":{"claude":{"mask":{"password":false}}}}')
+        for name in clients:
+            masked = run(name, "--preview", data=fixture, APG_UNMASK="password").decode()
+            assert ("密码123456" in masked) == (name == "claude")
+            assert not any(s in masked for s in ("深圳", "林示例", "MagicApiKey", "测试词甲"))
+        assert b"123456" not in run("preview", data=fixture)
+        assert b"123456" not in run("claude", "--preview", "--mask", "password", data=fixture)
+        assert b"123456" not in run("claude", "--preview", "--profile", "full", data=fixture)
+        config.write_text('{"profile":"personal","clients":{"claude":{"mask":{"api_key":true}},'
+                          '"codex":{"profile":"full"}}}')
+        masked = run("claude", "--preview", data=fixture)
+        assert b"123456" in masked and b"MagicApiKey" not in masked
+        assert b"123456" not in run("codex", "--preview", data=fixture)
+        assert b"MagicApiKey" in run("preview", data=fixture)
+        print("PASS client-specific defaults, inheritance, CLI precedence and client isolation")
+        for invalid in ('{"profile":"custom"}', '{"mask":{"password":"false"}}', '{"mask":{"typo":true}}',
+                        '{"clients":{"claudedp":{}}}', '{"clients":[]}', '{"clients":{"claude":null}}',
+                        '{"clients":{"claude":{"mask":{"password":0}}}}', '{"clients":{"pi":{"clients":{}}}}',
+                        '{"mask":{},"mask":{}}', '{"unknown":true}', '[]', 'broken'):
+            config.write_text(invalid)
+            run("codex", ok=False)
+            run("claude", "--native", ok=False)
+        config.unlink()
+        assert b"123456" not in run("preview", data=fixture, APG_UNMASK="password")
+        run("preview", "--mask", "password", "--unmask", "password", ok=False)
+        run("preview", "--unmask", "unknown", ok=False)
+        print("PASS six client policies, dictionary priority, config precedence and invalid settings")
         for name in clients:
             assert b"demo_42" in run(name, "--preview")
             assert b"response_42" in run(name, "--mask-output", launch=True)
@@ -178,6 +247,8 @@ else:
         settings = home / ".claude/settings.json"
         settings.parent.mkdir()
         settings.write_text('{"disableAllHooks":true}')
+        run("claude", "--native", ok=False)
+        settings.write_text('{"env":{"APG_UNMASK":"password"}}')
         run("claude", "--native", ok=False)
         settings.unlink()
         native = app / "plugins/claude-native"

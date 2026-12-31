@@ -8,6 +8,61 @@ import (
 	"github.com/BFNOC/agent-privacy-guard/internal/redact"
 )
 
+func TestCategoryOverrides(t *testing.T) {
+	for _, tc := range []struct{ category, input, value string }{
+		{"region", "来自深圳", "深圳"},
+		{"school", "晨风小学", "晨风小学"},
+		{"name", "姓名：林示例", "林示例"},
+		{"password", "密码123456", "123456"},
+		{"api_key", "token=MagicApiKey02767", "MagicApiKey02767"},
+		{"email", "user@training-sample.dev", "user@training-sample.dev"},
+		{"phone", "手机：13800000000", "13800000000"},
+		{"identity", "身份证：11010519491231002X", "11010519491231002X"},
+		{"bank_card", "银行卡：4111111111111111", "4111111111111111"},
+	} {
+		full, _ := preview(tc.input, options(""), false)
+		o := options(tc.category)
+		visible, _ := preview(tc.input, o, false)
+		if strings.Contains(full, tc.value) || visible != tc.input {
+			t.Errorf("%s: full %q, overridden %q", tc.category, full, visible)
+		}
+		o.Words = []string{tc.value}
+		protected, spans := preview(tc.input, o, true)
+		if strings.Contains(protected, tc.value) || len(spans) != 1 {
+			t.Errorf("%s: dictionary lost priority: %q", tc.category, protected)
+		}
+	}
+}
+
+func TestImagePolicy(t *testing.T) {
+	lines := []line{{s: "深 圳"}, {s: "姓名：林示例"}, {s: "电话 13800000000"}, {s: "密码123456"}}
+	for _, tc := range []struct {
+		disabled string
+		want     []bool
+	}{
+		{"", []bool{true, true, true, true}},
+		{"password,api_key", []bool{true, true, true, false}},
+		{"region,name,phone", []bool{false, false, false, true}},
+	} {
+		got := hits(lines, options(tc.disabled), false)
+		for i, marked := range got {
+			if marked != tc.want[i] {
+				t.Errorf("%s: line %d marked=%v", tc.disabled, i, marked)
+			}
+		}
+	}
+}
+
+func TestImageNumericFragments(t *testing.T) {
+	lines := []line{{s: "密码123456"}, {s: "123 4567"}, {s: "密码123456，另有987654"}}
+	for _, disabled := range []string{"password", "password,api_key"} {
+		got := hits(lines, options(disabled), false)
+		if got[0] || !got[1] || !got[2] {
+			t.Errorf("%s: only the classified password should be visible, got %v", disabled, got)
+		}
+	}
+}
+
 func TestChineseBoundaries(t *testing.T) {
 	opts := redact.Options{Personal: true, NamesByModel: true}
 	addLocalRules(&opts)

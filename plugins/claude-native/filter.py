@@ -82,6 +82,7 @@ def issue_labels(raw, text, hits, words):
 
 def handle(obj):
     data = dictionary()
+    disabled = engine["policy"]()
     signature = hashlib.sha256(data).hexdigest() if data else ""
     if obj.get("dictionary", signature) != signature:
         raise Refused(CHANGED)
@@ -89,7 +90,7 @@ def handle(obj):
         if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
             raise ValueError
         try:
-            rows = engine["native_rows"](texts, data, model=model)
+            rows = engine["native_rows"](texts, data, model=model, disabled=disabled)
         except (OSError, EOFError, ValueError, subprocess.SubprocessError, SystemExit) as error:
             # Compare with one fixed worker reply. Never pass the message on.
             raise Refused(DICTIONARY if str(error) == "invalid dictionary" else ENGINE)
@@ -125,7 +126,7 @@ def handle(obj):
              if s.strip() and not s.lstrip().startswith("#")}
     results = scan(texts, model)
     rows = [issue_labels(raw, text, hits, words) for raw, (text, hits) in zip(texts, results)]
-    return {"dictionary": signature, "rows": rows}
+    return {"dictionary": signature, "rows": rows, "unmasked": disabled}
 
 
 def main():

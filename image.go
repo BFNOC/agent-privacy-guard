@@ -25,7 +25,39 @@ func load(name string) []byte {
 
 // A hit blackens the complete OCR line/box and a margin. No source metadata
 // or hidden alpha channel is passed through to the re-encoded PNG.
-var labelsInImage = regexp.MustCompile("姓名|教师|老师|班主任|联系人|学校|中学|小学|高中|幼儿园|校区|教育局|学号|住址|地址|电话|手机|邮箱|身份证|[0-9]{6,}|@")
+var labelsInImage = map[string]*regexp.Regexp{
+	"PERSON":  regexp.MustCompile("姓名|教师|老师|班主任|联系人"),
+	"SCHOOL":  regexp.MustCompile("学校|中学|小学|高中|幼儿园|校区|教育局|学号"),
+	"ADDRESS": regexp.MustCompile("住址|地址"),
+	"PHONE":   regexp.MustCompile("电话|手机"),
+	"EMAIL":   regexp.MustCompile("邮箱|@"),
+	"ID_CARD": regexp.MustCompile("身份证"),
+}
+var digitsInImage = regexp.MustCompile("[0-9]{6,}")
+
+func imageHint(raw, normalized string, o redact.Options) bool {
+	for kind, pattern := range labelsInImage {
+		if o.Actions[kind] != redact.Warn && pattern.MatchString(normalized) {
+			return true
+		}
+	}
+	// Keep the fallback for imperfectly recognized personal numbers. Exclude
+	// only spans known to be visible, even if another number shares the line.
+	if !digitsInImage.MatchString(normalized) ||
+		(o.Actions["PHONE"] == redact.Warn && o.Actions["ID_CARD"] == redact.Warn && o.Actions["BANK_CARD"] == redact.Warn) {
+		return false
+	}
+	if len(o.Actions) == 0 {
+		return true
+	}
+	rest := []byte(raw)
+	for _, p := range redact.Places(raw, o) {
+		if p.Hit.Action == redact.Warn {
+			clear(rest[p.Start:p.End])
+		}
+	}
+	return digitsInImage.MatchString(compact(string(rest)))
+}
 
 func compact(s string) string {
 	return strings.Map(func(r rune) rune {
@@ -83,7 +115,15 @@ func hits(ll []line, o redact.Options, requireAll bool) []bool {
 	ends := make([]int, len(ll))
 	for i, l := range ll {
 		c := compact(l.s)
-		marked[i] = labelsInImage.MatchString(c) || redact.Preview(l.s, o) != l.s || (c != l.s && len(cnPack([]string{c})[0]) != 0)
+		marked[i] = imageHint(l.s, c, o) || redact.Preview(l.s, o) != l.s
+		if !marked[i] && c != l.s {
+			for _, hit := range cnPack([]string{c})[0] {
+				if o.Actions[hit.Label] != redact.Warn {
+					marked[i] = true
+					break
+				}
+			}
+		}
 		all.WriteString(c)
 		ends[i] = all.Len()
 	}

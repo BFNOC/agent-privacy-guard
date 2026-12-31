@@ -27,6 +27,41 @@ cd agent-privacy-guard
 - `text` 支持 64 KiB 以内的 UTF-8 文本。结果写入标准输出或用 `-o` 另存。
 - `image` 用 PP-OCRv6 定位文字，遮盖敏感行，重新编码不透明 PNG。`cover` 遮盖所有识别到的文字框。图片仅支持 PNG 和 JPEG，最大 16 MiB、单边 4096 像素、总计 800 万像素。容器上限为 2 个 CPU 和 1536 MiB 内存。
 
+### 选择脱敏范围
+
+默认使用 `full`，保留原有检测范围。只想让 Agent 使用密码时，启动 Claude Code 可以用 `./privacy agent claude --native --profile full --unmask password`，API Key 和令牌仍按原规则遮盖。先用虚构内容预览。
+
+```sh
+printf '%s\n' '我在深圳，密码123456，姓名：林示例' | ./privacy agent preview --profile full --unmask password
+./privacy agent claude --native --profile personal
+./privacy agent codex --profile region
+```
+
+| 预设 | 遮盖范围 | 会放行的类别 |
+|---|---|---|
+| `full` 全面保护 | 原有地区、个人信息和凭据检测 | 无额外放行 |
+| `personal` 个人隐私 | 地区、地址和个人信息 | 密码、API Key、令牌和被识别为 `SECRET` 的通用凭据 |
+| `region` 地区隐私 | 国家、地区、地名和地址 | 在 `personal` 的基础上也放行姓名、学校、证件、银行卡、手机、邮箱和其他个人信息 |
+
+**放行的内容可能以明文进入模型服务、历史记录和工具参数。** 选项对提示词、受支持的工具结果和历史复查一起生效。它不会自动登录 SSH。私有词表、独立识别出的私钥等仍然生效。同一段内容命中多个类别时，仍开启的类别可能遮住它。检测器可能漏检或误判。
+
+`text`、`image` 和 `agent` 共用设置。用 `--mask 类别` 开启、`--unmask 类别` 关闭，均可重复使用。可选类别有 `region`（含国家）、`address`、`name`、`school`、`identity`、`bank_card`（含账号）、`phone`、`email`、`other_personal`（生日、MAC 地址和序列号）、`password`、`api_key`（含令牌及其他通用凭据）。图片按整行遮盖。开启手机号、证件或银行卡保护时，无法归类的连续六位及以上数字也可能被遮盖。`cover` 始终遮盖所有识别出的文字。
+
+要沿用原来的启动命令，可以在 `~/.config/agent-privacy-guard/privacy.json` 保存设置。下面的配置仅对 Claude 放行密码，包括通过 Agent Hub 的 `claudedp` 启动时。Codex、其他客户端、独立文本和图片处理沿用 `full`。
+
+```json
+{
+  "profile": "full",
+  "clients": {
+    "claude": {"mask": {"password": false}}
+  }
+}
+```
+
+顶层的 `profile` 和 `mask` 对所有客户端生效。`clients` 下填客户端名（如 `claude`、`codex`），单独的 `mask` 继承并覆盖顶层设置，单独的 `profile` 会从该预设重新开始。用 `./privacy agent claude --preview` 或 `claudedp --preview` 检查 Claude 的设置，通用的 `./privacy agent preview` 只读取顶层。
+
+不要在配置里写凭据。命令行显式指定 `--profile` 会替换整份文件配置，再应用命令行开关。新设置在下次启动客户端时生效。Claude 原生界面的 `/privacy` 会列出已放行类别。升级后请使用匹配的新镜像，`remote` 模式下自定义范围也要求服务端更新。
+
 ### 私有词表
 
 `text` 和 `image` 在本地模式下默认读取 `~/.config/claude-text-guard/words.txt`。可用 `-w 文件` 指定其他词表，或用 `--no-words` 跳过。建议同时写入全称和简称，测试中只用模型会漏掉完整校名。
@@ -117,7 +152,7 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 | `agy` | 流式 JSON 输入，提取成功的最终回复 | 本入口没有原生模式 |
 | `grok` | Linux 匿名内存文件传入一条消息 | 本入口没有原生模式 |
 
-文字模式接受最多 64 KiB 的 UTF-8 提示。六个适配器将原文交给同一个本机 Magpie 引擎，使用规则、AstrLink Guard 和下述中文规则包。普通提示做一次模型推理。Pi 和 OpenCode 只复用第一条完全相同的预处理文本，改动后的内容重新检查。Claude 对可见历史及已处理的提交做规则复核。工具结果和附件另行处理。不会再用独立 Python 凭据表达式改写普通源码。请勿将凭据写入提示或词表。
+文字模式接受最多 64 KiB 的 UTF-8 提示。六个适配器将原文交给同一个本机 Magpie 引擎，使用规则、AstrLink Guard 和下述中文规则包。普通提示做一次模型推理。Pi 和 OpenCode 只复用第一条完全相同的预处理文本，改动后的内容重新检查。Claude 对可见历史及已处理的提交做规则复核。工具结果和附件另行处理。不会再用独立 Python 凭据表达式改写普通源码。请勿在词表中保存凭据。如果需要让密码留在本机，请使用下文的可选 SSH 任务，并在本机输入密码。
 
 ### 中文保护范围
 
@@ -142,14 +177,14 @@ docker load -i agent-privacy-guard-linux-amd64.tar.gz
 输入「我是青柠松塔」，[Claude Code Mod](https://code.claude.com/docs/en/plugins/mods/events#rewrite-or-add-to-a-prompt) 会在提交时把命中项改成类似 `我是{{TEMP_abcdefghijklmnop}}` 的文字。插件在离线扫描完成后生成随机占位符，同一会话里相同写法会复用占位符。如果模型遮盖了包含专名的整段内容，该处会保留遮盖结果。如果助手原样返回仍然有效的占位符，本机普通回复可显示原词。映射只在会话内存里，重启或恢复旧会话无法还原。工具参数、文件写入和历史消息不回填。包含链接或标记的回复可能保留占位符。
 
 - 启动时检查 Claude Code 版本（2.1.354 起）、两个插件和本机过滤器。无词表时仅按规则和模型检测。词表在使用中失效会阻止后续普通提交，修改词表请重启。提示和模型扫描上限为 64 KiB。纯规则上下文批次上限为 512 KiB。Mod 每次过滤最长等待 120 秒（含排队），失败或超时可能阻断本轮或扣下内容。内容被扣下或提示被拒绝时，会[写明原因](plugins/claude-native/README.md#when-content-is-withheld)。
-- 只把普通专名加入词表。识别出的凭据、邮箱等单向遮盖。提交事件中的附件会被拒绝。部分工具返回的文字也会过滤，部分初始上下文仅用规则。`--preview` 使用外部文字模式，显示的占位符格式会不同。
+- 只把普通专名加入词表。默认对识别出的凭据、邮箱等单向遮盖。提交事件中的附件会被拒绝。部分工具返回的文字也会过滤，部分初始上下文仅用规则。`--preview` 使用外部文字模式，显示的占位符格式会不同。
 - `/clear` 清空还原映射。发现其他客户端接入后，本次进程关闭显示还原。命令参数命中敏感内容时拒绝执行，避免误操作。直接编辑工具遇到未还原的标签会被拦截。Shell、外部 MCP 和自定义工具可能照常写入标签。
 - 每次模型请求前，用本机规则复查 Claude Code 提供的消息视图。发现未处理的旧文字、媒体或视图无法检查时停止。不检查 Bash 命令、Edit 内容等工具参数，限制见[插件说明](plugins/claude-native/README.md#when-content-is-withheld)。过长会话可能需要 `/clear`。它看不到最终请求的所有字段。直接加载插件并传 `--append-system-prompt` 可以把原文带进请求，项目启动器不接受此参数。不要依赖它清理历史文件、系统配置或其他插件。
 - 详见[插件使用边界和回归用例](plugins/claude-native/README.md)。
 
 ### 在本地终端授权 SSH 任务
 
-先独立核对服务器指纹，确保主机密钥已保存在 `~/.ssh/known_hosts`。从本机交互终端启动 `./privacy agent claude --native`，输入 `/privacy` 确认显示 `SSH ready`。无需写任务配置。用完整地址，`5.113` 这样的简写不会自动补全。**不要把密码发进对话。**
+`ssh_task` 默认关闭，与脱敏预设和 `--tasks` 相互独立。需要本地托管密码和按命令授权时，先独立核对服务器指纹，确保主机密钥已保存在 `~/.ssh/known_hosts`。从本机交互终端启动 `./privacy agent claude --native --ssh-task`，输入 `/privacy` 确认显示 `SSH ready`。无需写任务配置。用完整地址，`5.113` 这样的简写不会自动补全。**使用此工具时请在本地隐藏输入框填写密码。**
 
 > 用 ssh_task 以 demo 登录 192.0.2.10，在 /srv/app 查看 docker compose ps 和 docker compose logs --tail 5，首次一起列出这两条命令。
 

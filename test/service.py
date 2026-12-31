@@ -55,6 +55,18 @@ def exercise():
     assert (s["idle_seconds"], s["text_workers"], s["image_workers"], s["queue_limit"]) == (900, 2, 1, 64)
     print("PASS cold concurrent start, isolated dictionaries and request-local placeholders", flush=True)
 
+    def policy_probe(i):
+        full = i % 2 == 0
+        args = [] if full else ["--profile", "personal", "--mask", "api_key"]
+        data = "我在深圳，密码123456 token=MagicApiKey02767 amberrain".encode()
+        out = run("text", "-w", lists[0], *args, data=data)
+        assert (b"123456" not in out) == full
+        assert b"MagicApiKey" not in out and "深圳".encode() not in out and terms[0] not in out
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(policy_probe, range(8)))
+    print("PASS different masking policies share one service without affecting each other", flush=True)
+
     run("text", "--mode", "resident", "-w", lists[0], data=prompt)
     assert status()["idle_seconds"] == 0
     run("text", "--no-words", data=b"\x00", ok=False)
@@ -114,6 +126,15 @@ os.execl('./privacy', './privacy', 'bridge')
     out = run("text", *remote, "-w", lists[1], data=prompt)
     assert terms[1] not in out and terms[0] in out
     assert run("text", *remote, "--no-words", data=prompt) == prompt
+    out = run("text", *remote, "--unmask", "password", "-w", lists[1],
+              data="密码123456 深圳 windflower".encode())
+    assert b"123456" in out and "深圳".encode() not in out and terms[1] not in out
+    for bad in (b"password", b"unknown\n", b"password\n" + b"x" * (api["MAX_WORDS"] + 1)):
+        header = api["HEADER"].pack(b"APG2", b"T", len(bad), 1)
+        # Invalid settings either close the channel or produce a negative reply.
+        result = subprocess.run([launcher, "bridge"], cwd=root, env=env, input=header + bad + b"x",
+                                capture_output=True, timeout=10)
+        assert not result.stdout or result.stdout.startswith(b"APG1N")
     run("image", *remote, "--require-all", "-w", base / "terms.txt",
         "-i", base / "sample.png", "-o", output)
     assert output.read_bytes() == (base / "masked.png").read_bytes()

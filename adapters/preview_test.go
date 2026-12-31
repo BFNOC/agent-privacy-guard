@@ -1,4 +1,4 @@
-// Run inside the pinned, unmodified Magpie redact package at build time.
+// Run inside the staged Magpie redact package at build time.
 package redact
 
 import (
@@ -6,6 +6,35 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestPasswordAndKeys(t *testing.T) {
+	const value = "aBx3WUv8!6c4"
+	// Same literal under both labels, with a duplicate generic model hit.
+	raw := "DB_PASSWORD=" + value + " token=" + value
+	model := func(texts []string) [][]Found {
+		return [][]Found{{
+			{Start: len("DB_PASSWORD="), End: len("DB_PASSWORD=" + value), Label: "secret", Score: .99},
+			{Start: len(raw) - len(value), End: len(raw), Label: "secret", Score: .99},
+		}}
+	}
+	for _, tc := range []struct {
+		unmask      string
+		pass, token bool
+	}{
+		{"", false, false},
+		{"PASSWORD", true, false},
+		{"SECRET", false, true},
+	} {
+		o := Options{Secrets: true, Model: model, Actions: map[string]string{}}
+		if tc.unmask != "" {
+			o.Actions[tc.unmask] = Warn
+		}
+		got, _, _ := PreviewChecked(raw, o, true)
+		if strings.Contains(got, "DB_PASSWORD="+value) != tc.pass || strings.Contains(got, "token="+value) != tc.token {
+			t.Errorf("unmask %q: %s", tc.unmask, got)
+		}
+	}
+}
 
 func TestPreviewParity(t *testing.T) {
 	// Only ignore the random per-request suffix. The type and position of

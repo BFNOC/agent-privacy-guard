@@ -50,11 +50,12 @@ async function local($, input) {
 
 async function filter($, state, texts, model = true) {
   if (state.contextFailed) throw Error("context-" + state.contextFailed)
-  const { dictionary, rows } = await local($, { texts, model, dictionary: state.dictionary })
+  const { dictionary, rows, unmasked = "" } = await local($, { texts, model, dictionary: state.dictionary })
   if (typeof dictionary !== "string" || !Array.isArray(rows) || rows.length !== texts.length)
     throw Error("invalid filter state")
   if (state.dictionary !== undefined && state.dictionary !== dictionary) throw Error("changed")
   state.dictionary = dictionary
+  state.unmasked = unmasked
   const output = rows.map(([text, spans], i) => {
     if (typeof text !== "string" || (!text.trim() && texts[i].trim())) throw Error("invalid text")
     const chars = spans.length ? Array.from(texts[i]) : []
@@ -289,6 +290,7 @@ export function register(on) {
       await filter($, state, ["APG local check"])
       return { text: "APG ready · " + (state.dictionary ? "dictionary loaded" : "no private dictionary") +
         (shared || headless ? " · display restoration disabled" : " · labels in memory: " + state.labels.size) +
+        (state.unmasked ? " · unmasked: " + state.unmasked : " · full masking") +
         await taskStatus($, broker), isTextDisplayOnly: true }
     } catch {
       return { text: "APG unavailable. Check Docker and dictionary, then restart.", isTextDisplayOnly: true }

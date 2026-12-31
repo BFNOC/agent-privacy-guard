@@ -114,7 +114,7 @@ def prompt_values(profile):
 def start(profile, env):
     # Send credentials once through a private pipe. Neither the client's nor
     # the broker's initial environment or command line contains these values.
-    child_env = {k: env[k] for k in (*BASE_ENV, "APG_REQUIRE_WORDS") if k in env}
+    child_env = {k: env[k] for k in (*BASE_ENV, "APG_REQUIRE_WORDS", "APG_UNMASK") if k in env}
     if profile.get("ssh") and "SSH_AUTH_SOCK" in env:
         child_env["SSH_AUTH_SOCK"] = env["SSH_AUTH_SOCK"]
     child = subprocess.Popen([sys.executable, "-IB", HERE, "serve"], env=child_env,
