@@ -210,7 +210,7 @@ git diff --cached --submodule=short
 
 执行 `./magpie trial`、`./magpie update` 或用 `./deploy` 安装新版本时，如果本机有 Node.js，会额外运行 `node test/native.mjs`。缺少 Node.js 时会提示跳过此项。
 
-建议在干净的独立工作目录中更新。试升级使用单独的镜像标签。正式更新在测试通过后暂存子模块指针和清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。许可、内嵌数据或模型版本变化时停止，需手动核对。可选回环测试 `./test/claude-check` 和 `plugins/claude-code/tests/check-offline.sh` 也需要独立版 Linux Claude Code 和本机已缓存的 `python:3.11-slim` 镜像。
+建议在干净的独立工作目录中更新。试升级使用单独的镜像标签。正式更新在测试通过后暂存子模块指针和清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。Magpie 主许可证、内嵌数据或模型版本变化时，更新会暂停，需手动核对。第三方声明变更只有在新旧 SHA-256 值与 `magpie` 中已审核的记录匹配时才会自动放行。可选回环测试 `./test/claude-check` 和 `plugins/claude-code/tests/check-offline.sh` 也需要独立版 Linux Claude Code 和本机已缓存的 `python:3.11-slim` 镜像。
 
 ## 发版与部署
 

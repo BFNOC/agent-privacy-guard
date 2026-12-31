@@ -197,7 +197,7 @@ git diff --cached --submodule=short
 
 When Node.js is available, `./magpie trial`, `./magpie update` and new installations through `./deploy` also run `node test/native.mjs` during testing. Without Node.js they report this test as skipped.
 
-Trial uses a separate image tag. Update stages the tested lock and Git pointer. If a submodule checkout exists, refresh it with `git submodule update` after reviewing local edits. Model pins, embedded data and license changes require manual review. Use a dedicated clean checkout for updates. Optional loopback tests `./test/claude-check` and `plugins/claude-code/tests/check-offline.sh` need the standalone Linux Claude binary and a cached `python:3.11-slim` image.
+Trial uses a separate image tag. Update stages the tested lock and Git pointer. If a submodule checkout exists, refresh it with `git submodule update` after reviewing local edits. Changes to model pins, embedded data or Magpie’s license require manual review. Third-party notice changes pass automatically only if the old and new SHA-256 hashes match a reviewed pair in `magpie`. Use a dedicated clean checkout for updates. Optional loopback tests `./test/claude-check` and `plugins/claude-code/tests/check-offline.sh` need the standalone Linux Claude binary and a cached `python:3.11-slim` image.
 
 ## Releases and deployment
 

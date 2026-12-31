@@ -58,11 +58,26 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "internal/indirect, imported by internal/new/direct/direct.go"):
             tools["sources"](list(tree), tree.__getitem__)
 
-    def test_reject_notice_or_dictionary_changes(self):
-        for new in (dict(old, notices={}), dict(old, files={**old["files"], "internal/redact/zhdict.txt": "changed"})):
+    def test_reviewed_third_party_notices(self):
+        before = dict(old["notices"], THIRD_PARTY_NOTICES="d481e1e2d3b7a56d5ee85f1327775de9b3758c726a4f0a229e0fb7330414a15f")
+        after = dict(before, THIRD_PARTY_NOTICES="60d219a15e5729d852ae83836917ae8e9f08e41c47ea2e5b436c62998099ce13")
+
+        def candidate(start, end, files=old["files"]):
+            new = dict(old, commit=rev, notices=end.copy(), files=files)
             with patch.dict(env, snapshot=lambda *_: (new, {})):
-                with self.assertRaises(ValueError):
-                    tools["candidate"](old, rev, [])
+                return tools["candidate"](dict(old, notices=start.copy()), rev, [])[0]
+
+        self.assertEqual(candidate(before, after)["notices"], after)
+        self.assertEqual(candidate(after, after)["notices"], after)
+        unknown = dict(before, THIRD_PARTY_NOTICES="0" * 64)
+        for start, end in ((before, unknown), (unknown, after), (after, before),
+                           (before, dict(after, LICENSE="changed")), (before, {}),
+                           (before, dict(after, NOTICE="new")), ({}, after)):
+            with self.subTest(start=start, end=end), self.assertRaisesRegex(ValueError, "manual review"):
+                candidate(start, end)
+        for end in (before, after):
+            with self.subTest(end=end), self.assertRaisesRegex(ValueError, "embedded data"):
+                candidate(before, end, {**old["files"], "internal/redact/zhdict.txt": "changed"})
 
     def test_unchanged_files_skip_build(self):
         with patch.dict(env, candidate=lambda *_: (dict(old, commit=rev), {}),

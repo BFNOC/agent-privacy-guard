@@ -25,6 +25,12 @@ IMPORTED = re.compile(rb'^\s*(?:import\s+)?(?:[\w.]+\s+)?"' + re.escape(UPSTREAM
 EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
           "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
+# Reviewed THIRD_PARTY_NOTICES transitions (old SHA-256 -> new SHA-256).
+REVIEWED_NOTICES = {
+    # Public Suffix List is already attributed here. The desktop Inter font isn't shipped.
+    "d481e1e2d3b7a56d5ee85f1327775de9b3758c726a4f0a229e0fb7330414a15f":
+        "60d219a15e5729d852ae83836917ae8e9f08e41c47ea2e5b436c62998099ce13",
+}
 INPUTS = ("china.go", "china_test.go", "regions.txt", "go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
           "Dockerfile", ".dockerignore", "LICENSE", "THIRD_PARTY_NOTICES")
 LICENSES = ("province-city-china-MIT.txt", "Apache-2.0.txt", "Go-LICENSE", "claude-code-redact-MIT.txt", "MPL-2.0.txt", "Magpie-MIT.txt",
@@ -170,8 +176,11 @@ def latest():
 def candidate(old, rev, models):
     print(BASE + "/compare/" + old["commit"] + "..." + rev, flush=True)
     new, files = snapshot(rev, models)
-    if old["notices"] != new["notices"]:
-        raise ValueError("upstream license or third-party notices changed; manual review required")
+    before, after = old["notices"], new["notices"]
+    if before != after:
+        approved = REVIEWED_NOTICES.get(before.get("THIRD_PARTY_NOTICES"))
+        if approved is None or after != dict(before, THIRD_PARTY_NOTICES=approved):
+            raise ValueError("upstream license or third-party notices changed; manual review required")
     for name in sorted(old["files"].keys() | new["files"].keys()):
         if old["files"].get(name) != new["files"].get(name):
             print("Changed:", name, flush=True)
