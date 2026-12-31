@@ -43,11 +43,31 @@ class Filter:
     def text(self, text):
         if not text.strip() or chr(0) in text or len(text.encode()) > LIMIT:
             raise SystemExit("Expected non-empty UTF-8 text of at most 64 KiB.")
-        proc = subprocess.run([ROOT / "privacy", "text", "--mode", "auto", *self.dictionary],
+        # The command ignores an inherited APG_UNMASK, so pass the resolved choices.
+        unmask = os.environ.get("APG_UNMASK")
+        policy = [] if unmask is None else ["--profile", "full", *("--unmask=" + c for c in unmask.split(",") if c)]
+        proc = subprocess.run([ROOT / "privacy", "text", "--mode", "auto", *policy, *self.dictionary],
                               input=text.encode(), capture_output=True, timeout=320)
         if proc.returncode or not proc.stdout.strip():
             raise SystemExit("Local filtering failed. Text withheld.")
         return proc.stdout.decode("utf-8")
+
+
+def check_settings(env):
+    """Claude Code settings must not turn off the hooks or replace the launcher's masking choices."""
+    config = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for settings in (config / "settings.json", Path.cwd() / ".claude/settings.json",
+                     Path.cwd() / ".claude/settings.local.json"):
+        if settings.is_file():
+            try:
+                config_data = json.loads(settings.read_text(encoding="utf-8-sig"))
+                if "APG_UNMASK" in (config_data.get("env") or {}):
+                    raise SystemExit("Set masking options in privacy.json or the launcher, outside Claude settings.")
+                disabled = config_data.get("disableAllHooks")
+            except (AttributeError, TypeError, ValueError):
+                raise SystemExit("Could not verify hook settings. Check Claude Code's settings.json.")
+            if disabled is not None and disabled is not False:
+                raise SystemExit("Hooks are disabled. The privacy filter requires active plugins.")
 
 
 def setup(agent, plugin, preview):
@@ -61,6 +81,7 @@ def setup(agent, plugin, preview):
                 raise SystemExit("Claude Code plugin missing.")
         if env.get("CLAUDE_CODE_SIMPLE"):
             raise SystemExit("Simple mode can disable plugins.")
+        check_settings(env)
         env["APG_REQUIRE_ENGINE"] = "1"
         cmd += ["--plugin-dir", str(plugin)]
     elif agent in ("pi", "opencode"):
@@ -89,20 +110,6 @@ def claude_mod(plugin, env):
                                   capture_output=True, text=True, check=True).stdout
         except (OSError, subprocess.SubprocessError):
             raise SystemExit("Native preflight failed. Check Claude Code, plugin validation, Docker and dictionary.")
-
-    config = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    for settings in (config / "settings.json", Path.cwd() / ".claude/settings.json",
-                     Path.cwd() / ".claude/settings.local.json"):
-        if settings.is_file():
-            try:
-                config_data = json.loads(settings.read_text(encoding="utf-8-sig"))
-                if "APG_UNMASK" in (config_data.get("env") or {}):
-                    raise SystemExit("Set masking options in privacy.json or the launcher, outside Claude settings.")
-                disabled = config_data.get("disableAllHooks")
-            except (AttributeError, ValueError):
-                raise SystemExit("Could not verify hook settings. Check settings.json before using native mode.")
-            if disabled is not None and disabled is not False:
-                raise SystemExit("Hooks are disabled. Native privacy mode requires active plugins.")
 
     version = re.search(r"(\d+)\.(\d+)\.(\d+)", check(["claude", "--version"]))
     if not version or tuple(map(int, version.groups())) < (2, 1, 354):

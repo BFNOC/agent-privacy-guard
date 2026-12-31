@@ -73,10 +73,10 @@ def apply_policy(settings, base):
 
 def saved_policy(client=None):
     try:
-        POLICY.lstat()
-    except FileNotFoundError:
-        return set()
-    try:
+        try:
+            POLICY.lstat()
+        except FileNotFoundError:
+            return set()
         config = json.loads(read_input(POLICY, 8192).decode("utf-8-sig"), object_pairs_hook=unique_fields)
         if not isinstance(config, dict):
             raise ValueError
@@ -101,7 +101,8 @@ def policy(args=None):
         if disabled.difference(CATEGORIES):
             fail("Invalid inherited masking settings.")
     else:
-        disabled = saved_policy(getattr(args, "client", None))
+        # Only the Claude hooks call this without arguments.
+        disabled = saved_policy(getattr(args, "client", None) if args else "claude")
     if args:
         if set(args.mask).intersection(args.unmask):
             fail("A category cannot be both masked and unmasked.")
@@ -369,9 +370,9 @@ def native_rows(texts, words, *, model, disabled=None):
 
 
 def main():
+    # No command may inherit a client's opt-outs, for example when an agent runs it.
+    os.environ.pop("APG_UNMASK", None)
     if sys.argv[1:2] == ["agent"]:
-        # A new client launch must not inherit another client's opt-outs.
-        os.environ.pop("APG_UNMASK", None)
         launcher = ROOT / "adapters/agents.py"
         if not launcher.is_file():
             fail("Install the full source tree to use agent integrations.")

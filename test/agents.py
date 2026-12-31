@@ -12,6 +12,10 @@ import sys
 import tempfile
 from unittest.mock import Mock, patch
 
+# A client session that runs this suite exports its own masking settings.
+for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS"):
+    os.environ.pop(name, None)
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(sys.argv[1]).resolve().parent if len(sys.argv) > 1 else ROOT
 clients = ("claude", "codex", "pi", "opencode", "grok", "agy")
@@ -209,6 +213,15 @@ else:
             assert ("密码123456" in masked) == (name == "claude")
             assert not any(s in masked for s in ("深圳", "林示例", "MagicApiKey", "测试词甲"))
         assert b"123456" not in run("preview", data=fixture)
+        # An agent can run the standalone command inside a client that lets passwords through.
+        base_env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+        assert b"123456" not in subprocess.check_output([app / "privacy", "text"], input=fixture, timeout=75,
+                                                        env={**base_env, "APG_UNMASK": "password"})
+        # Without the launcher, the Claude hook still follows the saved Claude settings.
+        event = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": {"stdout": fixture.decode()}}
+        answer = subprocess.check_output([sys.executable, "-I", app / "plugins/claude-code/guard.py", "hook"],
+                                         input=json.dumps(event).encode(), env=base_env, timeout=75).decode()
+        assert "密码123456" in answer and "MagicApiKey" not in answer and "测试词甲" not in answer
         assert b"123456" not in run("claude", "--preview", "--mask", "password", data=fixture)
         assert b"123456" not in run("claude", "--preview", "--profile", "full", data=fixture)
         config.write_text('{"profile":"personal","clients":{"claude":{"mask":{"api_key":true}},'
@@ -225,6 +238,12 @@ else:
             config.write_text(invalid)
             run("codex", ok=False)
             run("claude", "--native", ok=False)
+        config.parent.chmod(0)
+        try:
+            proc = subprocess.run([app / "privacy", "text"], input=fixture, env=base_env, capture_output=True, timeout=75)
+            assert proc.returncode and not proc.stdout and b"privacy.json" in proc.stderr
+        finally:
+            config.parent.chmod(0o700)
         config.unlink()
         assert b"123456" not in run("preview", data=fixture, APG_UNMASK="password")
         run("preview", "--mask", "password", "--unmask", "password", ok=False)
@@ -246,10 +265,10 @@ else:
         run("claude", "--native", ok=False, TEST_VERSION="2.1.200")
         settings = home / ".claude/settings.json"
         settings.parent.mkdir()
-        settings.write_text('{"disableAllHooks":true}')
-        run("claude", "--native", ok=False)
-        settings.write_text('{"env":{"APG_UNMASK":"password"}}')
-        run("claude", "--native", ok=False)
+        for invalid in ('{"disableAllHooks":true}', '{"env":{"APG_UNMASK":"password"}}', '{"env":1}'):
+            settings.write_text(invalid)
+            run("claude", ok=False)
+            run("claude", "--native", ok=False)
         settings.unlink()
         native = app / "plugins/claude-native"
         module = native / "hooks/register.js"
