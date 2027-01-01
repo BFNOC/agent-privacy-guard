@@ -61,6 +61,18 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "internal/indirect, imported by internal/new/direct/direct.go"):
             tools["sources"](list(tree), tree.__getitem__)
 
+    def test_coreml_helper_is_stubbed_only_as_reviewed(self):
+        name = tools["COREML"]
+        helper = b'package guard\nimport "github.com/yetone/magpie/internal/proc"\n'
+        tree = {name: helper, "internal/pii/guard/guard.go": b"package guard\n", "internal/ppocr/ocr.go": b"",
+                "internal/redact/redact.go": b"", "internal/proc/proc.go": b"package proc\n"}
+        with patch.dict(env, COREML_SHA=tools["sha"](helper)):
+            files = tools["sources"](list(tree), tree.__getitem__)
+        self.assertEqual(files[name], tools["COREML_STUB"])
+        self.assertNotIn("internal/proc/proc.go", files)
+        with self.assertRaisesRegex(ValueError, name + ".*" + tools["sha"](helper)):
+            tools["sources"](list(tree), tree.__getitem__)
+
     def test_notice_and_dictionary_changes(self):
         notices = dict(old["notices"], THIRD_PARTY_NOTICES="0" * 64)
         files = {**old["files"], "internal/redact/zhdict.txt": "1" * 64}

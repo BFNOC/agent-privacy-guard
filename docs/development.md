@@ -31,7 +31,7 @@ Earlier local loopback tests used Claude Code 2.1.354, Codex 0.180.0, Pi 1.8.0 a
 
 ## Sync Magpie
 
-The [Magpie submodule](../third_party/magpie) and [lock file](../magpie.lock.json) identify the same revision. A normal clone works. To inspect upstream locally, run `git submodule update --init --depth 1`. Builds select specific packages from that Git object or a pinned GitHub archive and check file hashes before rewriting Go internal imports in a temporary directory. The build also inserts a password classification step before Magpie resolves overlapping matches. If the insertion point changes or becomes ambiguous, the build stops.
+The [Magpie submodule](../third_party/magpie) and [lock file](../magpie.lock.json) identify the same revision. A normal clone works. To inspect upstream locally, run `git submodule update --init --depth 1`. Builds select specific packages from that Git object or a pinned GitHub archive and check file hashes before rewriting Go internal imports in a temporary directory. The build also inserts a password classification step before Magpie resolves overlapping matches. If the insertion point changes or becomes ambiguous, the build stops. `internal/pii/guard/coreml_first.go` serves only CoreML on macOS, so the build replaces it with an empty implementation. If upstream changes that file, the sync stops until you review it and update `COREML_SHA` in `magpie`.
 
 Use a dedicated clean checkout for updates. Trial uses a separate image tag. Update stages the submodule pointer and changed lock files only after the build and tests pass. If you have a submodule checkout, check local edits before refreshing it with `git submodule update`.
 
