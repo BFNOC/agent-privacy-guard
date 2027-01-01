@@ -39,6 +39,7 @@ class Handler(BaseHTTPRequestHandler):
         block = ({"type": "tool_use", "name": "Bash" if bash else "Read", "id": "toolu_test",
                   "input": {"command": "cat fixture.txt"} if bash else {"file_path": str(Path("fixture.txt").absolute())}}
                  if tool else {"type": "text", "text": "TEST_OK"})
+        pair = False  # two Read calls in one reply
         if "guard-write-" in messages and "tool_result" not in messages:
             tool = True
             clean = "guard-write-clean" in messages
@@ -55,15 +56,28 @@ class Handler(BaseHTTPRequestHandler):
                      "id": "toolu_test", "input": {"task": "test"}}
         uses = [b for m in req.get("messages", []) if isinstance(m["content"], list)
                 for b in m["content"] if b["type"] == "tool_use"]
+        # The Agent call quotes the prompt it gives the subagent, so look at user messages only.
+        typed = json.dumps([m for m in req.get("messages", []) if m["role"] == "user"])
         # Count calls, because one conversation attaches several images.
-        copies = re.findall(r"view_masked_image before answering: ([a-z]+)", messages)
+        copies = re.findall(r"view_masked_image(?: before answering)?: ([a-z]+)", messages)
         if req.get("tools") and messages.count("guard-slow-fixture") > sum(b["name"] == "Bash" for b in uses):
             tool = True
             block = {"type": "tool_use", "name": "Bash", "id": "toolu_" + uuid.uuid4().hex, "input": {"command": "sleep 5"}}
-        elif req.get("tools") and len(copies) > sum(b["name"].endswith("view_masked_image") for b in uses):
+        elif req.get("tools") and len(asked := re.findall(r"guard-(shot|screen|pair|agent)-fixture", typed)) > sum(
+                any(b["type"] == "tool_use" and b["name"] in ("Read", "Agent", "mcp__shots__take") for b in m["content"])
+                for m in req["messages"] if isinstance(m["content"], list)):
+            # A subagent gets its own conversation, so it starts counting again.
+            tool = True
+            shot = ("Read", {"file_path": str(Path.home() / "shot.png")})
+            pair = asked[-1] == "pair"
+            name, fields = {"shot": shot, "pair": shot, "screen": ("mcp__shots__take", {}),
+                            "agent": ("Agent", {"description": "read image", "prompt": "guard-" + "shot-fixture",
+                                                "subagent_type": "general-purpose"})}[asked[-1]]
+            block = {"type": "tool_use", "name": name, "id": "toolu_" + uuid.uuid4().hex, "input": fields}
+        elif req.get("tools") and len(copies) > (seen := sum(b["name"].endswith("view_masked_image") for b in uses)):
             tool = True
             block = {"type": "tool_use", "name": "mcp__agent-privacy-guard__view_masked_image",
-                     "id": "toolu_" + uuid.uuid4().hex, "input": {"image": copies[-1]}}
+                     "id": "toolu_" + uuid.uuid4().hex, "input": {"image": copies[seen]}}
         if not tool:
             # Echo the last word of the test prompt only. A missing alias must
             # never fall back to a different name in the surrounding context.
@@ -93,9 +107,10 @@ class Handler(BaseHTTPRequestHandler):
         empty = dict(block, input={}) if tool else dict(block, text="")
         delta = (dict(type="input_json_delta", partial_json=json.dumps(block["input"]))
                  if tool else dict(type="text_delta", text=block["text"]))
-        emit("content_block_start", index=0, content_block=empty)
-        emit("content_block_delta", index=0, delta=delta)
-        emit("content_block_stop", index=0)
+        for index in range(2 if pair else 1):
+            emit("content_block_start", index=index, content_block=dict(empty, id="toolu_" + uuid.uuid4().hex) if index else empty)
+            emit("content_block_delta", index=index, delta=delta)
+            emit("content_block_stop", index=index)
         emit("message_delta", delta={"stop_reason": reason, "stop_sequence": None}, usage={"output_tokens": 8})
         emit("message_stop")
 

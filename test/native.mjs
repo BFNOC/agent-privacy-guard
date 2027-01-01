@@ -346,10 +346,14 @@ await fire("session.start", {})
 assert.equal(spec, undefined)
 assert.match(await attach(), /--images/)
 assert.deepEqual([asked, sent], [[], []])
-enabled = "1"
+for (enabled of ["", "1", "auto", "other:1"]) {
+  await fire("session.start", {})
+  assert.equal(spec, undefined, "only the launcher's format enables images")
+}
+enabled = "ask:1"
 await fire("session.start", {})
 assert.equal(spec.name, "view_masked_image")
-assert.match(await attach(), /checked copy/)
+assert.match(await attach(), /masked copy/)
 assert.match(asked[0], /one\.png \(masked\), .*two\.png \(NOTHING MASKED\)/)
 assert.equal(sent.length, 1)
 assert.ok(sent[0].text.startsWith("safe\n\n") && sent[0].text.includes("one, two") && !sent[0].text.includes(label))
@@ -393,19 +397,65 @@ for (const [failure, cause] of [
 ]) {
   media = id => id === "one" ? { type: "image", base64: id } : failure()
   names(await attach(), cause)
-  assert.deepEqual([asked, sent, removed], [[], [], ["/tmp/apg-1/masked/one.png"]])
+  assert.deepEqual([asked, sent, removed], [[], [], []])
 }
 media = id => ({ type: "image", base64: id })
 for (const extra of [{ isMeta: true }, { command: { name: "x", args: "" } }, { attachments: [{ type: "document", id: "one" }] }]) {
   await attach({ ...attached, ...extra })
   assert.deepEqual([asked, sent], [[], []])
 }
+// Images in tool results: the same check, and the text beside an image survives every outcome.
+const shot = id => ({ type: "image", source: { type: "base64", data: id } })
+async function toolResult(blocks = [{ type: "text", text: label }, shot("one"), shot("two")], door = "tool-result") {
+  sent = []; removed = []; asked = []; files = {}
+  output = row("safe")
+  const message = { content: [{ type: "tool_result", tool_use_id: "r", content: blocks }] }
+  const [result] = (await fire("session.append", { door, origin: { kind: "tool", tool: "Read" }, message })).message.content
+  assert.equal(result.tool_use_id, "r")
+  assert.ok(result.content.every(b => b.type === "text") && !JSON.stringify(result).includes(label))
+  return result.content.map(b => b.text)
+}
+choice = () => "Send this copy"
+let parts = await toolResult()
+assert.equal(parts[0], "safe")
+assert.match(parts[1], /view_masked_image: one\]$/)
+assert.match(parts[2], /view_masked_image: two\]$/)
+assert.equal(asked.length, 1)
+assert.equal(removed.length, 2)
+choice = () => "Cancel"
+parts = await toolResult()
+assert.equal(parts[0], "safe")
+assert.match(parts[1] + parts[2], /declined.*declined/)
+choice = () => "Send this copy"
+names((await toolResult([{ type: "text", text: label }, { type: "image", source: { type: "url" } }]))[1], "this content format cannot be checked")
+names((await toolResult([{ type: "text", text: label }, { type: "document" }]))[1], "this content format cannot be checked")
+names((await toolResult(undefined, "prompt"))[1], "this content format cannot be checked")
+assert.deepEqual(asked, [])
+const mask = api.process.run
+api.process.run = async (args, opts) => args[0] !== "rm" && JSON.parse(opts.stdin).image ? { exitCode: 13 } : mask(args, opts)
+parts = await toolResult()
+assert.equal(parts[0], "safe")
+names(parts[1], "the filter engine, its queue or Docker failed or rejected the request")
+api.process.run = mask
+// auto sends without a question and says what happened.
+enabled = "auto:1"
+await fire("session.start", {})
+api.ui.log = message => asked.push(message)
+choice = () => assert.fail("auto must not ask")
+assert.match(await attach(), /masked copy/)
+assert.equal(sent.length, 1)
+assert.match((await toolResult())[1], /view_masked_image: one\]$/)
+assert.deepEqual(asked, ["Image sent without review: masked, NOTHING MASKED"])
+output = row("check")
+assert.match((await fire("command.run", { command: "privacy" })).text, /image masking on, sent without review/)
+enabled = "ask:1"
+await fire("session.start", {})
 // /clear while the question is open belongs to another conversation.
 choice = async () => { await fire("session.end", { reason: "clear" }); return "Send this copy" }
 assert.equal(await attach(), "Image not sent.")
 assert.equal(sent.length, 0)
 assert.ok((await fire("tool.run", { tool: view, image: "one" })).deny)
-console.log("PASS attached images need opt-in and a checked copy, originals never enter the conversation")
+console.log("PASS attached and tool images need opt-in, ask or auto, originals never enter the conversation")
 console.log("PASS SSH tool, approval, decline, reuse, revoke and local terminal restriction")
 console.log("PASS named tasks, scoped requests, tool errors, clear and attach")
 console.log("PASS native Mod registration, aliases, display, reset, scan failure and attachment handling")

@@ -34,4 +34,12 @@ exercise() {
         -v "$bin:/usr/local/bin/claude:ro" -v "$tmp:/app:ro" \
         -v "$ipc:/ipc:ro" -v "$PWD/native.py:/test.py:ro" python:3.11-slim python3 -IB /test.py "$@"
 }
-exercise
+# Separate containers, so the parts run side by side.
+pids=()
+for part in ${@:-text paste tools auto}; do
+    exercise "$part" &
+    pids+=($!)
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+exit "$failed"

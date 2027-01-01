@@ -115,7 +115,8 @@ if client == "claude" and flags.count("--plugin-dir") == 2:
     assert os.environ["APG_REQUIRE_WORDS"] == "1"
     assert "APG_PREPARED_SHA256" not in os.environ
     assert ("APG_TASK_BROKER" in os.environ) == ("EXPECT_SSH" in os.environ)
-    assert os.environ.get("APG_IMAGES") == os.environ.get("EXPECT_IMAGES")
+    mode = os.environ.get("EXPECT_IMAGES")
+    assert os.environ.get("APG_IMAGES") == (mode and f"{mode}:{os.getpid()}")
     if "EXPECT_SSH" in os.environ:
         import subprocess
         def call(body):
@@ -185,11 +186,13 @@ else:
         # used to start even without the user requesting it.
         master, slave = pty.openpty()
         try:
-            for extra in ([], ["--ssh-task"], ["--images"]):
+            for extra in ([], ["--ssh-task"], ["--images"], ["--images", "ask"], ["--images", "auto"]):
                 # An inherited APG_IMAGES must not enable the feature.
-                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"], APG_IMAGES="inherited")
-                if extra:
-                    env["EXPECT_SSH" if extra == ["--ssh-task"] else "EXPECT_IMAGES"] = "1"
+                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"], APG_IMAGES="auto:1")
+                if extra == ["--ssh-task"]:
+                    env["EXPECT_SSH"] = "1"
+                elif extra:
+                    env["EXPECT_IMAGES"] = extra[1] if len(extra) > 1 else "ask"
                 proc = subprocess.run([app / "privacy", "agent", "claude", "--native", *extra], cwd=home,
                                       env=env, stdin=slave, stdout=slave, stderr=slave, timeout=50)
                 assert proc.returncode == 0 and called.read_text() == "claude"
@@ -200,7 +203,8 @@ else:
         run("claude", "--ssh-task", ok=False)
         run("claude", "--native", "--ssh-task", ok=False)
         run("pi", "--native", "--ssh-task", ok=False)
-        for args in (("claude", "--images"), ("claude", "--native", "--images"), ("pi", "--native", "--images")):
+        for args in (("claude", "--images"), ("claude", "--native", "--images"), ("pi", "--native", "--images"),
+                     ("claude", "--native", "--images", "always")):
             run(*args, ok=False)
         print("PASS SSH broker and image masking require explicit opt-in and a Claude Native terminal")
 

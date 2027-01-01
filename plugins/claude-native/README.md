@@ -18,26 +18,35 @@ Run `./privacy agent claude --native --profile full --unmask password` to allow 
 
 | Event | Behavior |
 |---|---|
-| `prompt.submit` and `command.run` | Rewrite ordinary prompts. Refuse commands with sensitive arguments and submissions carrying attachments, except images under [`--images`](#attached-images). |
+| `prompt.submit` and `command.run` | Rewrite ordinary prompts. Refuse commands with sensitive arguments and submissions carrying attachments, except images under [`--images`](#masked-images). |
 | `prompt.mention` and `prompt.attachment` | Check mentioned files locally before attachment. Withhold the dictionary, recognized media, files over 64 KiB and sensitive files. Filter exposed attachment text separately. |
 | `prompt.context` and `prompt.compose` | Apply local rules to instruction files, context blocks and sections exposed by Claude Code. |
-| `session.append` | Check visible text and nested tool results. Withhold unscanned results on failure and state the reason. The engine can retain additional fields in local records. |
+| `session.append` | Check visible text and nested tool results. Replace images in tool results with masked copies under [`--images`](#masked-images), otherwise withhold them. Withhold unscanned results on failure and state the reason. The engine can retain additional fields in local records. |
 | `turn.step` | Check the API message view with local rules before each model step. Tool arguments are not checked. Unreadable messages, visible media, detected raw terms or an oversized helper request (about 2 MiB of JSON) can stop the step. Use `/clear` to start clean. |
 | `tool.call` | Refuse unresolved privacy labels in Write, Edit, MultiEdit and NotebookEdit. Other tools, including shell commands, can still write labels. |
 | `tool.run` | After Claude's permission check, handle terminal-approved SSH commands and named local tasks enabled by `--tasks PROFILE`. |
 | `ui.render` | Restore known dictionary labels only in ordinary local terminal assistant replies. No restoration in commands, files or stored history. An attached client disables display restoration for this process. |
 
-## Attached images
+## Masked images
 
-Attachments are refused by default, masked copies included. Start `./privacy agent claude --native --images` from a local terminal to mask attached PNG and JPEG images. `/privacy` shows `image masking on`.
+Images are refused by default, masked copies included. Start Claude from a local terminal with one of these flags to mask PNG and JPEG images. Both cover images you attach and images returned by tools, such as Read, MCP screenshots and the tools of a subagent.
 
-1. Attach an image and press Enter. Local OCR takes a few seconds per image.
+| Flag | `/privacy` shows | Before sending |
+|---|---|---|
+| `--images` | `image masking on` | Asks you to check every copy. |
+| `--images auto` | `image masking on, sent without review` | Sends the copy at once. One line on screen says `masked` or `NOTHING MASKED`. |
+
+**With `auto`, whatever OCR misses reaches the provider.** It cannot recognize faces, QR codes or unclear small print, and a `NOTHING MASKED` image goes out with everything it shows. Use it only for images you could share as they are.
+
+With `--images`:
+
+1. Attach an image and press Enter, or let Claude read one. Local OCR takes several seconds per image.
 2. Open the PNG path shown in the question. Check for missed text, small print, faces and QR codes. `NOTHING MASKED` means no sensitive text was recognized, so the copy shows everything in the original.
-3. Choose `Send this copy`. Any other answer sends nothing and returns the prompt to the input box.
+3. Choose `Send this copy`. Any other answer sends nothing. An attached image returns to the input box with its prompt. For a tool result, Claude is told that you declined and keeps the text beside the image.
 
-Claude Code lets a hook read an attached image but not replace it. The Mod drops the original prompt, then sends its masked text with an image id. Claude reads the checked copy through `view_masked_image`. This also works while Claude is replying. The copy is a new PNG without the source metadata. The Mod deletes its file after your answer and keeps the last 16 sent copies in memory. After a restart, attach an image again if Claude needs another look.
+Claude Code lets a hook read an attached image but not replace it. The Mod drops the original prompt, then sends its masked text with an image id. Claude reads the checked copy through `view_masked_image`. This also works while Claude is replying. In a tool result, the Mod replaces the image with such an id. The copy is a new PNG without the source metadata. The Mod deletes its file after your answer, or at once with `auto`, and keeps the last 16 sent copies in memory. After a restart, attach an image again if Claude needs another look.
 
-Claude Code stores the original in its own local folders as soon as you paste it, before any hook runs. The Mod cannot prevent or remove that file. PDFs and other attachments remain refused. So do images over 4 MiB, sessions without a local terminal and sessions with an attached client.
+Claude Code stores the original in its own local folders as soon as you paste it or a tool returns it, before any hook runs. The Mod cannot prevent or remove that file. PDFs and other image formats remain refused. So do images over 4 MiB, sessions without a local terminal and sessions with an attached client.
 
 ## SSH tasks
 
@@ -126,7 +135,7 @@ The API message view omits parts of the final request. In a local test, directly
 
 From the repository root, run `node test/native.mjs` to check event handling. Run `python3 -IB test/ssh_tasks.py` for SSH approval, expiration, hidden terminal input and askpass tests with a simulated SSH client. With the local filter ready, `python3 -I test/tasks.py` checks named development tasks and `python3 -I test/agents.py` checks a formerly misclassified label, user-supplied lookalikes and overlapping redactions. For the integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`.
 
-The integration test uses synthetic requests and a loopback server without external networking. It checks multi-turn display, an observer hook, `/clear`, dictionary loss, command arguments, Read, Bash, Grep and `run_task`. It pairs sensitive and clean examples for file mentions, resume and Write. It does not verify hosted services, remote clients or third-party memory plugins.
+The integration test uses synthetic requests and a loopback server without external networking. It checks multi-turn display, an observer hook, `/clear`, dictionary loss, command arguments, Read, Bash, Grep and `run_task`. It also sends attached, Read, MCP and subagent images in both image modes. It pairs sensitive and clean examples for file mentions, resume and Write. It does not verify hosted services, remote clients or third-party memory plugins.
 
 - [redact-restore](https://github.com/isandrel/redact-restore/blob/124869cc6cc2d3378db87a696b7d57bba4ed94d0/docs/SECURITY.md#L82-L101) documents stale mappings, unfiltered old messages, false positives in reminders and unresolved file edits. We check reminder text even when its prefix looks legitimate. The public Claude attribution address in a matching reminder is excluded from the final rule check. No stored reverse maps or tool restoration.
 - [claude-code-redact](https://github.com/karanb192/claude-code-redact/tree/66e80ae112323f0511a7b49c4524984cc1965a2f/plugins/redact/hooks) supplied the adapted failure handler and selected credential patterns. See [notices](../../THIRD_PARTY_NOTICES).

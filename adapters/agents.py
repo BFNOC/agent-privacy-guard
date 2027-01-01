@@ -128,7 +128,7 @@ def claude_mod(plugin, env):
     return ["--plugin-dir", str(mod)]
 
 
-def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False, images=False):
+def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False, images=None):
     if agent not in ("claude", "pi", "opencode"):
         raise SystemExit("Native integration unavailable. Use the default text mode.")
     mod = plugin.parent / "claude-native"
@@ -140,7 +140,7 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False, images=Fal
                    for path in ("/usr/bin/ssh", "/usr/bin/python3", mod / "ssh_task.py"))):
         raise SystemExit("--ssh-task needs a local terminal, OpenSSH, /usr/bin/python3 and the task helpers.")
     if images and not terminal:
-        raise SystemExit("--images needs a local terminal to confirm each masked copy.")
+        raise SystemExit("--images needs a local terminal.")
     if tasks is not None or ssh:
         # Remove task credentials before the first client version/validation probe.
         broker = runpy.run_path(str(mod / "tasks.py"))
@@ -157,7 +157,8 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False, images=Fal
         if tasks is not None or ssh:
             env["APG_TASK_BROKER"] = broker["start"](profile, env)
         if images:
-            env["APG_IMAGES"] = "1"
+            # exec keeps this PID, so guard.py can tell this client from one started inside it.
+            env["APG_IMAGES"] = f"{images}:{os.getpid()}"
     print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
     os.execvpe(cmd[0], cmd, env)
 
@@ -222,7 +223,8 @@ def main():
     group.add_argument("--mask-output", action="store_true", help="filter final stdout locally before display")
     p.add_argument("--tasks", metavar="PROFILE", help="enable local named tasks for claude --native")
     p.add_argument("--ssh-task", action="store_true", help="enable the optional SSH tool for claude --native")
-    p.add_argument("--images", action="store_true", help="mask attached images for claude --native, confirm each copy before sending")
+    p.add_argument("--images", nargs="?", const="ask", choices=("ask", "auto"),
+                   help="mask images for claude --native. ask (default) confirms each copy, auto sends without review")
     p.add_argument("--words", type=Path, help="override the dictionary for local preview")
     engine["policy_options"](p)
     args = p.parse_args()

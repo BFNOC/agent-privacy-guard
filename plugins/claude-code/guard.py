@@ -111,12 +111,31 @@ def block(message):
         "hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
 
 
+def images_masked():
+    """True only for the client started with --images, whose Mod masks image results.
+
+    The launcher execs Claude, so its PID is the hook's parent, or the shell's parent.
+    A client started inside that session inherits the variable but not the Mod.
+    """
+    owner = os.environ.get("APG_IMAGES", "").partition(":")[2]
+    parent = os.getppid()
+    if owner == str(parent):
+        return True
+    try:
+        status = Path(f"/proc/{parent}/status").read_text()
+    except OSError:  # no /proc on macOS, keep the image blocked
+        return False
+    return owner == re.search(r"^PPid:\s*(\d+)$", status, re.M)[1]
+
+
 def hook(event):
     kind = event["hook_event_name"]
     if kind == "PreToolUse":
         if event.get("tool_name") == "Read":
             path = Path(event["tool_input"]["file_path"]).expanduser().resolve()
-            if path.suffix.lower() in MEDIA or path == WORDS.resolve():
+            suffix = path.suffix.lower()
+            masked = suffix in (".png", ".jpg", ".jpeg") and os.environ.get("APG_IMAGES") and images_masked()
+            if (suffix in MEDIA and not masked) or path == WORDS.resolve():
                 return {"hookSpecificOutput": {"hookEventName": kind, "permissionDecision": "deny",
                     "permissionDecisionReason": "本地隐私规则禁止直接读取该附件或词表。"}}
         return {}

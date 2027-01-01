@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import guard
 
 # A client session that runs this suite exports its own masking settings.
-for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS"):
+for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS", "APG_IMAGES"):
     os.environ.pop(name, None)
 
 
@@ -72,6 +72,23 @@ class GuardTests(unittest.TestCase):
         for path in ["/tmp/demo.PNG", "/tmp/demo.pdf", str(guard.WORDS)]:
             result = guard.hook(dict(hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": path}))
             self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_read_images_only_for_the_masking_client(self):
+        def denied(path, images):
+            with patch.dict(os.environ, APG_IMAGES=images):
+                return bool(guard.hook(dict(hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": path})))
+        status = Path(f"/proc/{os.getppid()}/status").read_text()
+        shell = next(line.split()[1] for line in status.splitlines() if line.startswith("PPid:"))
+        for owner in (str(os.getppid()), shell):
+            self.assertFalse(denied("/tmp/demo.PNG", "ask:" + owner))
+            self.assertFalse(denied("/tmp/demo.jpeg", "auto:" + owner))
+            for path in ("/tmp/demo.pdf", "/tmp/demo.gif", str(guard.WORDS)):
+                self.assertTrue(denied(path, "auto:" + owner))
+        # An inherited variable names another process, a hand-written one names none.
+        for images in (f"auto:{os.getpid()}", "auto:", "auto", ""):
+            self.assertTrue(denied("/tmp/demo.png", images), images)
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertTrue(denied("/tmp/demo.png", "auto:" + shell))
 
     def test_tools(self):
         raw = "demo@example.test"
