@@ -320,7 +320,7 @@ export function register(on) {
   }).catch(($, e, next) => next.called ? next(e) : { text: null })
 
   on("prompt.submit", async ($, e, next) => {
-    if (e.attachments?.length) return { drop: "Attachments withheld. Review a masked copy separately." }
+    if (e.attachments?.length) return { drop: "Attachments withheld, masked copies included. Native mode checks text only. Paste the text, or review a masked copy in a session without --native." }
     const [text, ...context] = await filter($, state, [e.text, ...(e.context || [])])
     if ((e.command || e.isMeta) && text !== e.text) return refused("command")
     return next({ ...e, text, ...(context.length ? { context } : {}) })

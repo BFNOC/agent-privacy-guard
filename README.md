@@ -28,7 +28,7 @@ Email the report to {{EMAIL_zf66e3xn}}.
 | Open the Claude Code native UI | `./privacy agent claude --native`, then check `/privacy` |
 | Send one prompt to Codex | `./privacy agent codex < test/prompt.txt` |
 | Filter a text file locally | `./privacy text -i test/prompt.txt` |
-| Redact a screenshot | `./privacy image -i test/sample.png -o review.png` |
+| Redact a screenshot by hand | `./privacy image -i test/sample.png -o review.png` |
 
 The default `full` profile masks detected locations, personal data and credentials. You can [change masking by client](docs/privacy.md), for example to allow passwords only in Claude. **Unmasked values can reach model providers, history and tool arguments in plaintext.**
 
@@ -36,6 +36,6 @@ The default `full` profile masks detected locations, personal data and credentia
 |---|---|
 | ![Fictional school timetable](test/sample.png) | ![School, campus, teacher, phone and email blacked out](test/masked.png) |
 
-**Review before sharing.** Native hooks cover selected events. Image and PDF uploads can bypass them. Redact screenshots separately and check for small print, faces and QR codes.
+**Review before sharing.** Native hooks cover selected events. Images and PDFs attached in a client are not masked automatically. Claude native mode refuses every attachment, masked copies included, and other modes can send the original. Redact screenshots with the command above, check for small print, faces and QR codes, then use the copy in a session without `--native`.
 
 [Six clients and optional tasks](docs/clients.md) · [Dictionaries and images](docs/privacy.md#private-dictionary) · [Development and tests](docs/development.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES)
