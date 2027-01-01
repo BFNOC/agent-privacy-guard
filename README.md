@@ -36,6 +36,6 @@ The default `full` profile masks detected locations, personal data and credentia
 |---|---|
 | ![Fictional school timetable](test/sample.png) | ![School, campus, teacher, phone and email blacked out](test/masked.png) |
 
-**Review before sharing.** Native hooks cover selected events. Images and PDFs attached in a client are not masked automatically. Claude native mode refuses every attachment, masked copies included, and other modes can send the original. Redact screenshots with the command above, check for small print, faces and QR codes, then use the copy in a session without `--native`.
+**Review before sharing.** Native hooks cover selected events. Images and PDFs attached in a client are not masked by default. Claude native mode refuses every attachment. Add `--images` to [mask attached images and confirm each copy](plugins/claude-native/README.md#attached-images). Other modes can send the original, so redact screenshots with the command above first. Always check for small print, faces and QR codes.
 
 [Six clients and optional tasks](docs/clients.md) · [Dictionaries and images](docs/privacy.md#private-dictionary) · [Development and tests](docs/development.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES)

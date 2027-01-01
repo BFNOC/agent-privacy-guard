@@ -22,7 +22,7 @@ const refused = key => ({ drop: "Local privacy check failed. Reason: " + reasons
 const token = /\{\{TEMP_[a-z2-7]{16}\}\}/g
 
 function newSession(dictionary) {
-  return { aliases: new Map(), labels: new Map(), dictionary }
+  return { aliases: new Map(), labels: new Map(), images: new Map(), dictionary }
 }
 
 // The message is only a lookup key. An unlisted one may quote private text.
@@ -75,6 +75,68 @@ async function filter($, state, texts, model = true) {
     return text.replace(token, id => rename.get(id) || id)
   })
   return output
+}
+
+const VIEW = "mcp__agent-privacy-guard__view_masked_image"
+const sendImage = "Send this copy"
+
+async function registerImages($) {
+  await $.tool.register({
+    name: "view_masked_image", isDeferred: false,
+    description: "View the locally masked copy of an image the user attached. Use the id from the user's message.",
+    inputSchema: { type: "object", properties: { image: { type: "string" } }, required: ["image"], additionalProperties: false },
+  })
+}
+
+// A hook can neither replace an attached image nor remove one sent while Claude is replying.
+// Drop the whole prompt, then send its text again with the id of a copy the user has checked.
+async function maskImages($, state, e, current) {
+  const [text, ...context] = await filter($, state, [e.text, ...(e.context || [])])
+  const copies = []
+  try {
+    $.ui.status("Masking image locally")
+    for (const { id } of e.attachments) {
+      const media = await $.prompt.media({ id })
+      if (media.next) throw Error("size")
+      if (media.type !== "image" || !media.base64) throw Error("format")
+      const { path, masked } = await local($, { image: media.base64, dictionary: state.dictionary })
+      copies.push({ path, masked })
+      // Keep the reviewed bytes, so a later change to the file cannot be sent.
+      copies.at(-1).data = (await $.fs.read(path, { as: "bytes" })).base64
+    }
+    $.ui.status(undefined)
+    const list = copies.map(c => c.path + (c.masked ? " (masked)" : " (NOTHING MASKED)")).join(", ")
+    let answer
+    try {
+      answer = await $.ui.ask("Open and check for missed text, faces and QR codes: " + list + ". Send to Claude?",
+        { header: "Image", options: [sendImage, "Cancel"] })
+    } catch {}
+    if (answer !== sendImage || !current()) return { drop: "Image not sent." }
+    const ids = copies.map(c => c.path.replace(/^.*\/|\.png$/g, ""))
+    ids.forEach((id, i) => state.images.set(id, copies[i].data))
+    // shortcut: keeps the last 16 copies in memory, raise it if long sessions need older ones
+    for (const id of [...state.images.keys()].slice(0, -16)) state.images.delete(id)
+    const note = "[The local privacy filter removed the attached images. View the checked copies with " +
+      "view_masked_image before answering: " + ids.join(", ") + "]"
+    // The host refuses a submit from inside this event.
+    $.clock.after(50, () => resend($, e.text, [text, ...context, note].join("\n\n")))
+    return { drop: "Original image withheld. Sending the checked copy." }
+  } finally {
+    $.ui.status(undefined)
+    if (copies.length) await $.process.run(["rm", "-f", "--", ...copies.map(c => c.path)])
+  }
+}
+
+async function resend($, draft, text) {
+  // Claude Code puts a dropped prompt back in the input box. Clear it unless the user has edited it.
+  const restored = (await $.prompt.read()).text === draft
+  if (restored) await $.prompt.fill({ text: "", mode: "replace" })
+  try {
+    if ((await $.prompt.submit({ text, asUser: true, wait: false })).drop) throw Error("dropped")
+  } catch {
+    if (restored) await $.prompt.fill({ text: draft, mode: "insert" })
+    $.ui.log("Could not send the checked image copy. Attach the image again.")
+  }
 }
 
 // Modify only API text blocks, preserving tool IDs and other pinned fields.
@@ -204,6 +266,7 @@ export function register(on) {
   // the rest of the process once any client attaches, even a "terminal".
   let shared = false
   let headless = false
+  let images = false
   on("session.attach", async ($, e, next) => {
     shared = true
     const active = broker
@@ -239,6 +302,8 @@ export function register(on) {
       shared = true
     }
     await $.command.register({ name: "privacy", description: "Check the local privacy filter" })
+    images = !shared && !headless && await $.env.get("APG_IMAGES") === "1"
+    if (images) await registerImages($)
     if (!shared && await $.env.get("APG_TASK_BROKER")) {
       let pending
       try {
@@ -275,6 +340,13 @@ export function register(on) {
     return runTask($, e, active, () => active !== broker || shared || state.contextFailed || next.signal?.aborted ||
       (e.tool === "mcp__agent-privacy-guard__ssh_task" && (headless || active.blocked)))
   }).catch(($, e) => e.tool === "mcp__agent-privacy-guard__ssh_task" ? noSSH : noTask)
+  // The user has already checked this exact copy.
+  on("tool.check", { tool: VIEW }, () => ({ decision: "allow" }))
+  on("tool.run", { tool: VIEW }, ($, e) => {
+    const data = state.images.get(e.image)
+    return data ? { result: "masked copy", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }
+      : { deny: "Masked copy unavailable. Ask the user to attach the image again." }
+  }).catch(() => ({ deny: "Masked copy unavailable. Ask the user to attach the image again." }))
   on("command.run", { command: "ssh-revoke" }, async ($, e) => {
     const active = broker
     if (!active?.ssh) return { text: "SSH unavailable.", isTextDisplayOnly: true }
@@ -290,6 +362,7 @@ export function register(on) {
       await filter($, state, ["APG local check"])
       return { text: "APG ready · " + (state.dictionary ? "dictionary loaded" : "no private dictionary") +
         (shared || headless ? " · display restoration disabled" : " · labels in memory: " + state.labels.size) +
+        (images && !shared ? " · image masking on" : "") +
         (state.unmasked ? " · unmasked: " + state.unmasked : " · full masking") +
         await taskStatus($, broker), isTextDisplayOnly: true }
     } catch {
@@ -320,7 +393,12 @@ export function register(on) {
   }).catch(($, e, next) => next.called ? next(e) : { text: null })
 
   on("prompt.submit", async ($, e, next) => {
-    if (e.attachments?.length) return { drop: "Attachments withheld, masked copies included. Native mode checks text only. Paste the text, or review a masked copy in a session without --native." }
+    if (e.attachments?.length) {
+      if (shared || headless || e.command || e.isMeta || e.attachments.some(a => a.type !== "image") || !images)
+        return { drop: "Attachments withheld, masked copies included. Paste the text, or restart with --images to mask PNG and JPEG images." }
+      const session = state
+      return maskImages($, session, e, () => session === state && !shared)
+    }
     const [text, ...context] = await filter($, state, [e.text, ...(e.context || [])])
     if ((e.command || e.isMeta) && text !== e.text) return refused("command")
     return next({ ...e, text, ...(context.length ? { context } : {}) })
@@ -366,12 +444,14 @@ export function register(on) {
     const messages = await $.session.messages({ as: "api", ...(e.agentId ? { agentId: e.agentId } : {}) })
     if (state.contextFailed || !Array.isArray(messages)) return stopStep($, e)
     const texts = []
+    const views = new Set()
+    for (const row of messages) for (const b of row.content) if (b.type === "tool_use" && b.name === VIEW) views.add(b.id)
     function inspect(blocks) {
       for (const b of blocks) {
         if (b.type === "text") texts.push(b.text)
         if (b.type === "tool_result") {
           if (typeof b.content === "string") texts.push(b.content)
-          else inspect(b.content || [])
+          else inspect((b.content || []).filter(c => c.type !== "image" || !views.has(b.tool_use_id)))
         }
         // Skip tool_use: the model wrote it, so the provider has it. It cannot be masked here, and one
         // false match, such as a decorator read as an email address, would stop every later step.
@@ -389,6 +469,7 @@ export function register(on) {
 
   on("session.append",
     async ($, e, next) => {
+      if (e.door === "tool-result" && e.origin?.kind === "tool" && e.origin.tool === VIEW) return next(e)
       const texts = []
       const original = e.message.content
       rewrite(original, text => { texts.push(text); return text })

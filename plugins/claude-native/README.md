@@ -18,7 +18,7 @@ Run `./privacy agent claude --native --profile full --unmask password` to allow 
 
 | Event | Behavior |
 |---|---|
-| `prompt.submit` and `command.run` | Rewrite ordinary prompts. Refuse submissions carrying attachments and commands with sensitive arguments. |
+| `prompt.submit` and `command.run` | Rewrite ordinary prompts. Refuse commands with sensitive arguments and submissions carrying attachments, except images under [`--images`](#attached-images). |
 | `prompt.mention` and `prompt.attachment` | Check mentioned files locally before attachment. Withhold the dictionary, recognized media, files over 64 KiB and sensitive files. Filter exposed attachment text separately. |
 | `prompt.context` and `prompt.compose` | Apply local rules to instruction files, context blocks and sections exposed by Claude Code. |
 | `session.append` | Check visible text and nested tool results. Withhold unscanned results on failure and state the reason. The engine can retain additional fields in local records. |
@@ -26,6 +26,18 @@ Run `./privacy agent claude --native --profile full --unmask password` to allow 
 | `tool.call` | Refuse unresolved privacy labels in Write, Edit, MultiEdit and NotebookEdit. Other tools, including shell commands, can still write labels. |
 | `tool.run` | After Claude's permission check, handle terminal-approved SSH commands and named local tasks enabled by `--tasks PROFILE`. |
 | `ui.render` | Restore known dictionary labels only in ordinary local terminal assistant replies. No restoration in commands, files or stored history. An attached client disables display restoration for this process. |
+
+## Attached images
+
+Attachments are refused by default, masked copies included. Start `./privacy agent claude --native --images` from a local terminal to mask attached PNG and JPEG images. `/privacy` shows `image masking on`.
+
+1. Attach an image and press Enter. Local OCR takes a few seconds per image.
+2. Open the PNG path shown in the question. Check for missed text, small print, faces and QR codes. `NOTHING MASKED` means no sensitive text was recognized, so the copy shows everything in the original.
+3. Choose `Send this copy`. Any other answer sends nothing and returns the prompt to the input box.
+
+Claude Code lets a hook read an attached image but not replace it. The Mod drops the original prompt, then sends its masked text with an image id. Claude reads the checked copy through `view_masked_image`. This also works while Claude is replying. The copy is a new PNG without the source metadata. The Mod deletes its file after your answer and keeps the last 16 sent copies in memory. After a restart, attach an image again if Claude needs another look.
+
+Claude Code stores the original in its own local folders as soon as you paste it, before any hook runs. The Mod cannot prevent or remove that file. PDFs and other attachments remain refused. So do images over 4 MiB, sessions without a local terminal and sessions with an attached client.
 
 ## SSH tasks
 

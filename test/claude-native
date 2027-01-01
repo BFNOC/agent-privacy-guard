@@ -21,6 +21,7 @@ cp "$root"/.cache/image-* "$tmp/.cache/"
         plugins/claude-native/{filter.py,tasks.py,ssh_task.py,hooks/register.js} "$tmp/"
 )
 cp "$root/adapters/agents.py" "$tmp/adapters/"
+cp "$root/test/sample.png" "$tmp/"
 if test -d "$root/.cache/models"; then ln -s "$root/.cache/models" "$tmp/.cache/models"; fi
 "$tmp/privacy" text --no-words <<< sample >/dev/null
 ipc=$(python3 -IB -c 'import runpy, sys; print(runpy.run_path(sys.argv[1])["Service"](None).ipc)' "$tmp/privacy")

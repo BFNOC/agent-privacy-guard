@@ -1,9 +1,11 @@
 """Exercise the real offline filter with disposable CLI stand-ins and a fresh HOME."""
 import base64
+import io
 import json
 import os
 from pathlib import Path
 import pty
+import random
 import re
 import runpy
 import shutil
@@ -11,6 +13,9 @@ import subprocess
 import sys
 import tempfile
 from unittest.mock import Mock, patch
+
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 # A client session that runs this suite exports its own masking settings.
 for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS"):
@@ -110,6 +115,7 @@ if client == "claude" and flags.count("--plugin-dir") == 2:
     assert os.environ["APG_REQUIRE_WORDS"] == "1"
     assert "APG_PREPARED_SHA256" not in os.environ
     assert ("APG_TASK_BROKER" in os.environ) == ("EXPECT_SSH" in os.environ)
+    assert os.environ.get("APG_IMAGES") == os.environ.get("EXPECT_IMAGES")
     if "EXPECT_SSH" in os.environ:
         import subprocess
         def call(body):
@@ -179,10 +185,11 @@ else:
         # used to start even without the user requesting it.
         master, slave = pty.openpty()
         try:
-            for extra in ([], ["--ssh-task"]):
-                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"])
+            for extra in ([], ["--ssh-task"], ["--images"]):
+                # An inherited APG_IMAGES must not enable the feature.
+                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"], APG_IMAGES="inherited")
                 if extra:
-                    env["EXPECT_SSH"] = "1"
+                    env["EXPECT_SSH" if extra == ["--ssh-task"] else "EXPECT_IMAGES"] = "1"
                 proc = subprocess.run([app / "privacy", "agent", "claude", "--native", *extra], cwd=home,
                                       env=env, stdin=slave, stdout=slave, stderr=slave, timeout=50)
                 assert proc.returncode == 0 and called.read_text() == "claude"
@@ -193,7 +200,9 @@ else:
         run("claude", "--ssh-task", ok=False)
         run("claude", "--native", "--ssh-task", ok=False)
         run("pi", "--native", "--ssh-task", ok=False)
-        print("PASS SSH broker requires explicit opt-in and a Claude Native terminal")
+        for args in (("claude", "--images"), ("claude", "--native", "--images"), ("pi", "--native", "--images")):
+            run(*args, ok=False)
+        print("PASS SSH broker and image masking require explicit opt-in and a Claude Native terminal")
 
         fixture = "demo_42 测试词甲 深圳 姓名：林示例 密码123456 token=MagicApiKey02767".encode()
         for name in clients:
@@ -320,6 +329,37 @@ else:
         (home / "removed").replace(words)
         bridge({"texts":["\0"]}, code=13)
         bridge({"texts":[1]}, code=1)
+        # A copy for review is always a new PNG. It says whether anything was masked.
+        sample_png = (ROOT / "test/sample.png").read_bytes()
+        original = Image.open(io.BytesIO(sample_png)).convert("RGB")
+        plain = io.BytesIO()
+        info = PngInfo()
+        info.add_text("Comment", "{{EMAIL_prfmxlhr}}")
+        original.crop((36, 295, 1035, 630)).save(plain, "PNG", pnginfo=info)
+        blank = io.BytesIO()
+        Image.new("RGB", (180, 100), "white").save(blank, "JPEG")
+        copies = []
+        for picture, masked in ((sample_png, True), (plain.getvalue(), False), (blank.getvalue(), False)):
+            reply = bridge({"image": base64.b64encode(picture).decode()})
+            copies.append(Path(reply["path"]))
+            assert reply["masked"] is masked and copies[-1].stat().st_mode & 0o777 == 0o600
+            before, after = Image.open(io.BytesIO(picture)).convert("RGB"), Image.open(copies[-1])
+            assert after.format == "PNG" and not after.info and after.size == before.size
+            assert (after.convert("RGB").tobytes() == before.tobytes()) is not masked
+        boxes = json.loads((ROOT / "test/rects.json").read_text())
+        review = Image.open(copies[0]).convert("RGB")
+        for field, box in boxes.items():
+            if field != "neutral":
+                assert review.crop(tuple(box)).getextrema() == ((0, 0),) * 3, field
+        for copy in copies:
+            copy.unlink()
+        bridge({"image": base64.b64encode(b"corrupt").decode()}, code=13)
+        bridge({"image": "not base64!"}, code=1)
+        bridge({"image": "A" * (7 << 20)}, code=10)
+        bridge({"image": base64.b64encode(sample_png).decode(), "dictionary": "changed"}, code=11)
+        ids = ["".join(random.choices("bcdfghjkmnpqrstvwxz", k=8)) for _ in range(200)]
+        assert bridge({"audit": ["before answering: " + name + ", " + name + "]" for name in ids]})["allowed"]
+        print("PASS image copies for review, masked and unmasked, metadata removed, invalid input refused")
         # A notice stays in the history. If the rules flagged it, every later step would stop.
         notices = re.findall(r'^  \w+: "(.+)",$', module.read_text(), re.M)
         assert notices and bridge({"audit":["[Local privacy check failed. Content withheld. Reason: " + text + ".]"

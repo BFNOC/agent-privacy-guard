@@ -36,6 +36,6 @@ printf '%s\n' '请把晨风小学的课表发给 alex@training-sample.dev' | ./p
 |---|---|
 | ![原始课表](test/sample.png) | ![校名、校区、教师、电话和邮箱已遮盖](test/masked.png) |
 
-**分享前请复核。** 原生模式只覆盖部分事件。贴进客户端的图片和 PDF 不会自动打码。Claude 原生模式拒绝所有附件，打过码的也一样，其他模式可能直接发送原图。截图请先用上面的命令打码，检查小字、人脸和二维码，再到不带 `--native` 的会话中使用。
+**分享前请复核。** 原生模式只覆盖部分事件。贴进客户端的图片和 PDF 默认不会打码。Claude 原生模式默认拒绝所有附件，启动时加 `--images` 可[自动给贴图打码，确认后再发送](docs/clients.zh-CN.md)。其他模式可能直接发送原图，请先用上面的命令打码。发送前都要检查小字、人脸和二维码。
 
 [六种客户端与可选任务](docs/clients.zh-CN.md) · [词表与图片处理](docs/privacy.zh-CN.md#私有词表) · [开发与测试](docs/development.zh-CN.md) · [MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES)

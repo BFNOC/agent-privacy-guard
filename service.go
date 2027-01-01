@@ -126,7 +126,7 @@ func exchange(r io.Reader, w io.Writer, s *service) bool {
 		if custom || words != 0 {
 			return false
 		}
-	case 'I':
+	case 'I', 'P':
 	default:
 		return false
 	}

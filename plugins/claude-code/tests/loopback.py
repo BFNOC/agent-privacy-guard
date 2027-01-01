@@ -53,6 +53,17 @@ class Handler(BaseHTTPRequestHandler):
             tool = True
             block = {"type": "tool_use", "name": "mcp__agent-privacy-guard__run_task",
                      "id": "toolu_test", "input": {"task": "test"}}
+        uses = [b for m in req.get("messages", []) if isinstance(m["content"], list)
+                for b in m["content"] if b["type"] == "tool_use"]
+        # Count calls, because one conversation attaches several images.
+        copies = re.findall(r"view_masked_image before answering: ([a-z]+)", messages)
+        if req.get("tools") and messages.count("guard-slow-fixture") > sum(b["name"] == "Bash" for b in uses):
+            tool = True
+            block = {"type": "tool_use", "name": "Bash", "id": "toolu_" + uuid.uuid4().hex, "input": {"command": "sleep 5"}}
+        elif req.get("tools") and len(copies) > sum(b["name"].endswith("view_masked_image") for b in uses):
+            tool = True
+            block = {"type": "tool_use", "name": "mcp__agent-privacy-guard__view_masked_image",
+                     "id": "toolu_" + uuid.uuid4().hex, "input": {"image": copies[-1]}}
         if not tool:
             # Echo the last word of the test prompt only. A missing alias must
             # never fall back to a different name in the surrounding context.

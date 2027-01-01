@@ -307,6 +307,105 @@ api.session.surfaces = async () => []
 await fire("session.start", {})
 assert.equal(spec, undefined)
 assert.ok((await ssh()).deny)
+// Attached images: off unless enabled, then masked, checked by the user and sent as an id only.
+handlers.length = 0
+install()
+const view = "mcp__agent-privacy-guard__view_masked_image"
+const attached = { text: label, attachments: [{ type: "image", id: "one" }, { type: "image", id: "two" }] }
+let enabled, choice, media, sent, removed, asked, timers, files, box, accept = true
+api.env.get = async name => name === "APG_IMAGES" ? enabled : undefined
+api.session.surfaces = async () => ["terminal"]
+api.command.register = () => {}
+Object.assign(api.ui, { status: () => {}, ask: async question => { asked.push(question); return choice() } })
+api.prompt = { media: async ({ id }) => media(id), submit: async value => { sent.push(value); return accept ? { text: value.text } : { drop: "no" } },
+  read: async () => ({ text: box }), fill: async ({ text }) => { box = text } }
+api.fs = { read: async path => ({ base64: files[path] }) }
+api.clock = { after: (ms, fn) => timers.push(fn) }
+api.process.run = async (args, opts) => {
+  if (args[0] === "rm") { removed.push(...args.slice(3)); return { exitCode: 0 } }
+  const request = JSON.parse(opts.stdin)
+  if (!request.image) return runProcess(args, opts)
+  assert.equal(request.dictionary, "abc")
+  const path = "/tmp/apg-1/masked/" + request.image + ".png"
+  files[path] = "MASKED_" + request.image
+  return { exitCode: 0, stdout: JSON.stringify({ path, masked: request.image === "one" }) }
+}
+async function attach(e = attached, draft) {
+  sent = []; removed = []; asked = []; timers = []; files = {}; box = draft
+  output = row("safe")
+  const result = await fire("prompt.submit", e)
+  box ??= e.text
+  assert.ok(result.drop && !result.text, "the original prompt never enters")
+  for (const timer of timers) await timer()
+  return result.drop
+}
+media = id => ({ type: "image", mediaType: "image/png", base64: id })
+choice = () => "Send this copy"
+spec = undefined
+await fire("session.start", {})
+assert.equal(spec, undefined)
+assert.match(await attach(), /--images/)
+assert.deepEqual([asked, sent], [[], []])
+enabled = "1"
+await fire("session.start", {})
+assert.equal(spec.name, "view_masked_image")
+assert.match(await attach(), /checked copy/)
+assert.match(asked[0], /one\.png \(masked\), .*two\.png \(NOTHING MASKED\)/)
+assert.equal(sent.length, 1)
+assert.ok(sent[0].text.startsWith("safe\n\n") && sent[0].text.includes("one, two") && !sent[0].text.includes(label))
+assert.ok(sent[0].wait === false && sent[0].asUser)
+assert.deepEqual(removed, ["/tmp/apg-1/masked/one.png", "/tmp/apg-1/masked/two.png"])
+assert.equal(box, "", "a sent prompt does not stay in the input box")
+await attach(attached, "edited meanwhile")
+assert.equal(box, "edited meanwhile")
+accept = false
+api.ui.log = message => asked.push(message)
+await attach()
+assert.match(asked.at(-1), /Could not send/)
+assert.equal(box, label)
+accept = true
+assert.equal((await fire("tool.check", { tool: view })).decision, "allow")
+assert.equal((await fire("tool.run", { tool: view, image: "one" })).content[0].source.data, "MASKED_one")
+assert.ok((await fire("tool.run", { tool: view, image: "other" })).deny)
+// Only this tool's own result may carry an image to the model.
+const picture = [{ type: "tool_result", tool_use_id: "v", content: [{ type: "image" }] }]
+const appended = async tool => (await fire("session.append", { door: "tool-result", origin: { kind: "tool", tool }, message: { content: picture } })).message.content[0].content[0].type
+assert.equal(await appended(view), "image")
+assert.equal(await appended("Read"), "text")
+const viewed = name => [{ role: "assistant", content: [{ type: "tool_use", id: "v", name }] }, { role: "user", content: picture }]
+const allow = () => ({ exitCode: 0, stdout: '{"allowed":true}' })
+assert.equal(await step(viewed(view), allow), 1)
+assert.equal(await step(viewed("Read"), allow), 0)
+assert.equal(await step([...viewed(view), { role: "user", content: [{ type: "image" }] }], allow), 0)
+// Every other outcome sends nothing and removes the files.
+for (const answer of [() => "Cancel", () => "yes", () => { throw Error("dismissed") }]) {
+  choice = answer
+  assert.equal(await attach(), "Image not sent.")
+  assert.equal(sent.length, 0)
+  assert.equal(removed.length, 2)
+  assert.equal(box, label)
+}
+choice = () => "Send this copy"
+for (const [failure, cause] of [
+  [() => ({ type: "image", base64: "one", next: 4 }), tooLarge],
+  [() => ({ deny: "gone" }), "this content format cannot be checked"],
+  [() => ({ unreadable: "broken" }), "this content format cannot be checked"],
+]) {
+  media = id => id === "one" ? { type: "image", base64: id } : failure()
+  names(await attach(), cause)
+  assert.deepEqual([asked, sent, removed], [[], [], ["/tmp/apg-1/masked/one.png"]])
+}
+media = id => ({ type: "image", base64: id })
+for (const extra of [{ isMeta: true }, { command: { name: "x", args: "" } }, { attachments: [{ type: "document", id: "one" }] }]) {
+  await attach({ ...attached, ...extra })
+  assert.deepEqual([asked, sent], [[], []])
+}
+// /clear while the question is open belongs to another conversation.
+choice = async () => { await fire("session.end", { reason: "clear" }); return "Send this copy" }
+assert.equal(await attach(), "Image not sent.")
+assert.equal(sent.length, 0)
+assert.ok((await fire("tool.run", { tool: view, image: "one" })).deny)
+console.log("PASS attached images need opt-in and a checked copy, originals never enter the conversation")
 console.log("PASS SSH tool, approval, decline, reuse, revoke and local terminal restriction")
 console.log("PASS named tasks, scoped requests, tool errors, clear and attach")
 console.log("PASS native Mod registration, aliases, display, reset, scan failure and attachment handling")

@@ -354,14 +354,25 @@ def default_words():
     return WORDS
 
 
+def local_service():
+    return Service(argparse.Namespace(idle_timeout=900, text_workers=2, image_workers=1, max_queue=64))
+
+
+def native_image(data, words, disabled):
+    """Return a re-encoded PNG for review, and whether anything in it was masked."""
+    out = unpack(local_service().request(*frame(b"P", words, data, disabled)))
+    if out[:1] not in (b"0", b"1") or not out.startswith(b"\x89PNG\r\n\x1a\n", 1):
+        raise ValueError
+    return out[1:], out[:1] == b"1"
+
+
 def native_rows(texts, words, *, model, disabled=None):
     """Local only. Use the very same pinned worker as text preview."""
     data = json.dumps({"texts": texts, "model": model}, ensure_ascii=False).encode()
     if not 0 < len(data) <= 3 << 20 or len(words) > MAX_WORDS:
         raise ValueError
-    args = argparse.Namespace(idle_timeout=900, text_workers=2, image_workers=1, max_queue=64)
     head, body = frame(b"N", words, data, policy() if disabled is None else disabled)
-    rows = json.loads(unpack(Service(args).request(head, body)))
+    rows = json.loads(unpack(local_service().request(head, body)))
     if (not isinstance(rows, list) or len(rows) != len(texts) or
             any(not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str)
                 or (raw.strip() and not row[0].strip()) for raw, row in zip(texts, rows))):

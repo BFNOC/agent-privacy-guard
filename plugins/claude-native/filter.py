@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "plugins/claude-code"))
 import guard
 
 LIMIT = 64 << 10
+IMAGE_LIMIT = 4 << 20  # one $.fs.read or $.prompt.media call
 WORD = guard.WORDS
 LABEL = re.compile(r"[\w ·-]{1,128}")
 TOKEN = re.compile(r"\{\{TEMP_[a-z2-7]{16}\}\}")
@@ -86,18 +87,34 @@ def handle(obj):
     signature = hashlib.sha256(data).hexdigest() if data else ""
     if obj.get("dictionary", signature) != signature:
         raise Refused(CHANGED)
-    def scan(texts, model):
-        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
-            raise ValueError
+    def ask(name, *args, **options):
         try:
-            rows = engine["native_rows"](texts, data, model=model, disabled=disabled)
+            result = engine[name](*args, **options)
         except (OSError, EOFError, ValueError, subprocess.SubprocessError, SystemExit) as error:
             # Compare with one fixed worker reply. Never pass the message on.
             raise Refused(DICTIONARY if str(error) == "invalid dictionary" else ENGINE)
         if data != dictionary():
             raise Refused(CHANGED)
-        return rows
+        return result
 
+    def scan(texts, model):
+        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+            raise ValueError
+        return ask("native_rows", texts, data, model=model, disabled=disabled)
+
+    if "image" in obj:
+        image, masked = ask("native_image", base64.b64decode(obj["image"], validate=True), data, disabled)
+        if len(image) > IMAGE_LIMIT:
+            raise Refused(SIZE)
+        folder = Path(f"/tmp/apg-{os.getuid()}")
+        engine["private_dir"](folder)
+        folder /= "masked"
+        engine["private_dir"](folder)
+        # The model sees this name. Letters only, so no rule reads it as a number or an address.
+        path = folder / ("".join(secrets.choice("bcdfghjkmnpqrstvwxz") for _ in range(8)) + ".png")
+        with path.open("xb") as file:
+            file.write(image)
+        return {"path": str(path), "masked": masked}
     if "audit" in obj:
         texts = obj["audit"]
         if not isinstance(texts, list):
@@ -133,10 +150,13 @@ def main():
     if sys.argv[1:] == ["--check"]:
         print("words" if handle({"texts": ["APG local check"]})["dictionary"] else "rules")
         return
-    payload = sys.stdin.buffer.read((2 << 20) + 1)
-    if len(payload) > 2 << 20:
+    payload = sys.stdin.buffer.read((6 << 20) + 1)
+    if len(payload) > 6 << 20:
         raise Refused(SIZE)
-    print(json.dumps(handle(json.loads(payload)), ensure_ascii=False))
+    obj = json.loads(payload)
+    if len(payload) > 2 << 20 and "image" not in obj:
+        raise Refused(SIZE)
+    print(json.dumps(handle(obj), ensure_ascii=False))
 
 
 if __name__ == "__main__":

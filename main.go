@@ -178,7 +178,7 @@ func process(mode byte, list, data []byte, disabled string) (out []byte, failure
 		opts.Model = classifier(textModel())
 	}
 	if mode != 'T' {
-		return maskImage(imageModel(), data, opts, mode == 'C', mode == 'S'), ""
+		return maskImage(imageModel(), data, opts, mode == 'C', mode == 'S', mode == 'P'), ""
 	}
 	raw := checkedText(data)
 	if strings.TrimSpace(raw) == "" {

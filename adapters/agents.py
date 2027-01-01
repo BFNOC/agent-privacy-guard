@@ -74,6 +74,7 @@ def setup(agent, plugin, preview):
     env = os.environ.copy()
     env.pop("APG_PREPARED_SHA256", None)
     env.pop("APG_TASK_BROKER", None)
+    env.pop("APG_IMAGES", None)
     cmd = [agent]
     if agent == "claude":
         for path in ("guard.py", "hooks/hooks.json", ".claude-plugin/plugin.json"):
@@ -127,7 +128,7 @@ def claude_mod(plugin, env):
     return ["--plugin-dir", str(mod)]
 
 
-def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False):
+def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False, images=False):
     if agent not in ("claude", "pi", "opencode"):
         raise SystemExit("Native integration unavailable. Use the default text mode.")
     mod = plugin.parent / "claude-native"
@@ -138,6 +139,8 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False):
     if ssh and not (terminal and helpers and all(os.access(path, os.X_OK)
                    for path in ("/usr/bin/ssh", "/usr/bin/python3", mod / "ssh_task.py"))):
         raise SystemExit("--ssh-task needs a local terminal, OpenSSH, /usr/bin/python3 and the task helpers.")
+    if images and not terminal:
+        raise SystemExit("--images needs a local terminal to confirm each masked copy.")
     if tasks is not None or ssh:
         # Remove task credentials before the first client version/validation probe.
         broker = runpy.run_path(str(mod / "tasks.py"))
@@ -153,6 +156,8 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False):
             broker["prompt_values"](profile)
         if tasks is not None or ssh:
             env["APG_TASK_BROKER"] = broker["start"](profile, env)
+        if images:
+            env["APG_IMAGES"] = "1"
     print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
     os.execvpe(cmd[0], cmd, env)
 
@@ -217,6 +222,7 @@ def main():
     group.add_argument("--mask-output", action="store_true", help="filter final stdout locally before display")
     p.add_argument("--tasks", metavar="PROFILE", help="enable local named tasks for claude --native")
     p.add_argument("--ssh-task", action="store_true", help="enable the optional SSH tool for claude --native")
+    p.add_argument("--images", action="store_true", help="mask attached images for claude --native, confirm each copy before sending")
     p.add_argument("--words", type=Path, help="override the dictionary for local preview")
     engine["policy_options"](p)
     args = p.parse_args()
@@ -227,6 +233,8 @@ def main():
         p.error("--tasks requires claude --native")
     if args.ssh_task and (client != "claude" or not args.native):
         p.error("--ssh-task requires claude --native")
+    if args.images and (client != "claude" or not args.native):
+        p.error("--images requires claude --native")
     if client == "preview" and (args.native or args.mask_output):
         p.error("preview only reads stdin")
     preview = args.preview or client == "preview"
@@ -237,7 +245,7 @@ def main():
     if disabled:
         print("Masking disabled for " + disabled + ". Plaintext may reach the provider and history.", file=sys.stderr)
     if args.native:
-        return native(client, tasks=args.tasks, ssh=args.ssh_task)
+        return native(client, tasks=args.tasks, ssh=args.ssh_task, images=args.images)
     guard = Filter(args.words)
     chat = sys.stdin.isatty() and client == "claude" and not preview
     session = str(uuid.uuid4()) if chat else None

@@ -167,7 +167,9 @@ func hits(ll []line, o redact.Options, requireAll bool) []bool {
 	return marked
 }
 
-func maskImage(r *ppocr.Reader, input []byte, o redact.Options, all, requireAll bool) []byte {
+// A draft is for a person to review before sending. It is returned even with nothing to mask,
+// and its first byte says whether anything was.
+func maskImage(r *ppocr.Reader, input []byte, o redact.Options, all, requireAll, draft bool) []byte {
 	cfg, typ, err := image.DecodeConfig(bytes.NewReader(input))
 	if err != nil || (typ != "png" && typ != "jpeg") {
 		stop("expected PNG or JPEG")
@@ -189,7 +191,7 @@ func maskImage(r *ppocr.Reader, input []byte, o redact.Options, all, requireAll 
 	count := 0
 	for pass := 0; pass < 3; pass++ {
 		ll := lines(r, scan)
-		if len(ll) == 0 && pass == 0 {
+		if len(ll) == 0 && pass == 0 && !draft {
 			stop("no text recognized")
 		}
 		var m []bool
@@ -207,10 +209,13 @@ func maskImage(r *ppocr.Reader, input []byte, o redact.Options, all, requireAll 
 			boxes = append(boxes, image.Rect(b.Min.X-padX, b.Min.Y-padY, b.Max.X+padX, b.Max.Y+padY).Intersect(p.Bounds()))
 		}
 		if len(boxes) == 0 {
-			if count == 0 {
+			if count == 0 && !draft {
 				stop("no target recognized; review locally or try cover")
 			}
 			var buf bytes.Buffer
+			if draft {
+				buf.WriteByte("01"[min(count, 1)])
+			}
 			if png.Encode(&buf, p) != nil {
 				stop("encoding failed")
 			}
