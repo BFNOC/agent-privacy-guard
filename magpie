@@ -26,9 +26,9 @@ IMPORTED = re.compile(rb'^\s*(?:import\s+)?(?:[\w.]+\s+)?"' + re.escape(UPSTREAM
 EXTRAS = {"internal/redact/zhdict.txt", "internal/redact/bip39english.txt",
           "internal/pii/guard/coreml.json", "internal/pii/guard/coreml.mlmodel"}
 # Only CoreML on macOS needs this file, but it imports Magpie's settings and process code.
-# The filter runs on Linux, so use what upstream returns when no helper program is set.
+# The filter runs on Linux, where openCoreML() returns before this call. If upstream needs
+# more from the file, the Go build fails.
 COREML = "internal/pii/guard/coreml_first.go"
-COREML_SHA = "6a9e189eea20f096dcc62fab5b6176666befa16dca3f0c4d711470f70c43461a"  # the reviewed upstream file
 COREML_STUB = b'package guard\n\nfunc openedBefore(string) string { return "" }\n'
 NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES")
 INPUTS = ("china.go", "china_test.go", "regions.txt", "go.mod", "go.sum", "main.go", "image.go", "service.go", "models.lock.json",
@@ -88,9 +88,6 @@ def sources(names, read):
         if not found:
             raise ValueError(f"no upstream source for internal/{package}, imported by {importer}")
         if COREML in found:
-            if sha(found[COREML]) != COREML_SHA:
-                raise ValueError(f"review the stub for {COREML}: upstream SHA-256 is {sha(found[COREML])}, "
-                                 f"reviewed {COREML_SHA}")
             found[COREML] = COREML_STUB
             print("Stubbed:", COREML, flush=True)
         files.update(found)

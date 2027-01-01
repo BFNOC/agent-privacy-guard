@@ -31,7 +31,7 @@ node test/native.mjs
 
 ## 同步 Magpie
 
-[子模块](../third_party/magpie)和[文件清单](../magpie.lock.json)固定同一次上游提交。普通克隆即可构建。要浏览上游可执行 `git submodule update --init --depth 1`。构建时从 Git 对象或固定版本压缩包读取所需文件，逐一校验后，在临时目录调整 Go 内部导入路径。构建时还会在 Magpie 处理重叠命中前区分密码与通用凭据。若上游代码发生变化导致插入位置无法唯一确定，构建会停止。`internal/pii/guard/coreml_first.go` 只用于 macOS 的 CoreML，构建时换成空实现。上游改动该文件时同步会停止，核对后更新 `magpie` 中的 `COREML_SHA` 即可继续。
+[子模块](../third_party/magpie)和[文件清单](../magpie.lock.json)固定同一次上游提交。普通克隆即可构建。要浏览上游可执行 `git submodule update --init --depth 1`。构建时从 Git 对象或固定版本压缩包读取所需文件，逐一校验后，在临时目录调整 Go 内部导入路径。构建时还会在 Magpie 处理重叠命中前区分密码与通用凭据。若上游代码发生变化导致插入位置无法唯一确定，构建会停止。`internal/pii/guard/coreml_first.go` 只用于 macOS 的 CoreML，构建时换成空实现。
 
 建议在干净的独立工作目录中更新。试升级使用单独的镜像标签。正式更新在构建和测试通过后，才暂存子模块指针和有变化的清单。若已检出子模块，请检查本地修改，再用 `git submodule update` 刷新工作树。
 
@@ -63,7 +63,7 @@ git diff --cached --submodule=short
 
 ## 发布
 
-[GitHub Actions](../.github/workflows/release.yml) 每天新加坡时间 03:17 检查 Magpie 默认分支。上游打标签或发布 Release 本身不会触发本项目发版。构建和虚构样例测试通过后，独立任务会重建源码和模型两份清单，分别核对摘要，再更新指针并发布带 SHA-256 的源码包。推送到 `main` 也会测试并发版，包括仅修改文档的提交。PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。定时或手动检查上游时，若所用文件和模型版本均未变化，就会跳过发版。仅第三方声明变更也会跳过发版。
+[GitHub Actions](../.github/workflows/release.yml) 每周一新加坡时间 03:17 检查 Magpie 默认分支，需要提前同步时可手动触发。上游打标签或发布 Release 本身不会触发本项目发版。构建和虚构样例测试通过后，独立任务会重建源码和模型两份清单，分别核对摘要，再更新指针并发布带 SHA-256 的源码包。推送到 `main` 也会测试并发版，包括仅修改文档的提交。PR 只跑测试。暂停上游自动更新可停用工作流。自动测试无法排除所有上游风险。定时或手动检查上游时，若所用文件和模型版本均未变化，就会跳过发版。仅第三方声明变更也会跳过发版。
 
 发布脚本[根据远端标签](../.github/next-version.sh)递增 `v0.2.x`。Native 插件的[版本号](../plugins/claude-native/.claude-plugin/plugin.json)单独维护。发布包生成后，工作流继续推送 GHCR 镜像。等镜像推送成功后再[升级](running.zh-CN.md)。
 
