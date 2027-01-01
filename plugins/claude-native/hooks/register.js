@@ -15,7 +15,7 @@ const reasons = {
 }
 for (const [key, text] of Object.entries(reasons)) reasons["context-" + key] = "an earlier context scan failed, " + text
 // Exit codes of filter.py. Any other code is an unknown error.
-const exits = { 10: "size", 11: "changed", 12: "dictionary", 13: "engine" }
+const exits = { 10: "size", 11: "changed", 12: "dictionary", 13: "engine", 14: "format" }
 const withheld = key => "[Local privacy check failed. Content withheld. Reason: " + reasons[key] + ".]"
 const refused = key => ({ drop: "Local privacy check failed. Reason: " + reasons[key] +
   ". Check /privacy and restart after changing the dictionary." })
@@ -80,14 +80,6 @@ async function filter($, state, texts, model = true) {
 const VIEW = "mcp__agent-privacy-guard__view_masked_image"
 const sendImage = "Send this copy"
 
-async function registerImages($) {
-  await $.tool.register({
-    name: "view_masked_image", isDeferred: false,
-    description: "View the locally masked copy of an image. Use the id from the user's message or a tool result.",
-    inputSchema: { type: "object", properties: { image: { type: "string" } }, required: ["image"], additionalProperties: false },
-  })
-}
-
 // Mask images locally and keep the copies for view_masked_image. Returns no ids if the user declines.
 async function shareImages($, state, sources, auto, current) {
   const copies = []
@@ -98,22 +90,24 @@ async function shareImages($, state, sources, auto, current) {
       copies.push({ path, masked })
       // Keep the reviewed bytes, so a later change to the file cannot be sent.
       copies.at(-1).data = (await $.fs.read(path, { as: "bytes" })).base64
+      if (!copies.at(-1).data) throw Error("unknown")
     }
     $.ui.status(undefined)
     if (!auto) {
       const list = copies.map(c => c.path + (c.masked ? " (masked)" : " (NOTHING MASKED)")).join(", ")
       let answer
       try {
-        answer = await $.ui.ask("Open and check for missed text, faces and QR codes: " + list + ". Send to Claude?",
-          { header: "Image", options: [sendImage, "Cancel"] })
+        // Cancel comes first, because the question can open while the user is typing and Enter picks the first option.
+        answer = await $.ui.ask("Open and check for missed text, faces and QR codes: " + list +
+          ". Edits to the file are not sent. Send to Claude?", { header: "Image", options: ["Cancel", sendImage] })
       } catch {}
       if (answer !== sendImage) return []
     }
     if (!current()) return []
     const ids = copies.map(c => c.path.replace(/^.*\/|\.png$/g, ""))
     ids.forEach((id, i) => state.images.set(id, copies[i].data))
-    // shortcut: keeps the last 16 copies in memory, raise it if long sessions need older ones
-    for (const id of [...state.images.keys()].slice(0, -16)) state.images.delete(id)
+    // shortcut: keeps the last 64 copies in memory, raise it if long sessions need older ones
+    for (const id of [...state.images.keys()].slice(0, -64)) state.images.delete(id)
     if (auto) $.ui.log("Image sent without review: " + copies.map(c => c.masked ? "masked" : "NOTHING MASKED").join(", "))
     return ids
   } finally {
@@ -138,27 +132,25 @@ async function maskImages($, state, e, auto, current) {
   const note = "[The local privacy filter removed the attached images. View the masked copies with " +
     "view_masked_image before answering: " + ids.join(", ") + "]"
   // The host refuses a submit from inside this event.
-  $.clock.after(50, () => resend($, e.text, [text, ...context, note].join("\n\n")))
+  $.clock.after(50, () => resend($, e.text, [text, ...context, note].join("\n\n"), current))
   return { drop: "Original image withheld. Sending the masked copy." }
 }
 
 // Every tool result passes session.append, so this covers Read, MCP screenshots and subagents.
 // Returns the text that stands in for each image.
-async function toolImages($, state, blocks, auto, current) {
-  const sources = []
-  rewrite(blocks, text => text, block => { sources.push(block.source?.data); return "" })
-  if (!sources.length) return []
+async function toolImages($, state, sources, auto, current) {
   try {
     if (!sources.every(data => typeof data === "string" && data)) throw Error("format")
     const ids = await shareImages($, state, sources, auto, current)
     return sources.map((_, i) => ids.length ? "[The local privacy filter removed this image. View the masked copy with " +
-      "view_masked_image: " + ids[i] + "]" : "[The user declined to share this image.]")
+      "view_masked_image: " + ids[i] + "]" : "[This image was not shared. The user declined or could not be asked.]")
   } catch (error) {
     return sources.map(() => withheld(Object.hasOwn(reasons, error.message) ? error.message : "unknown"))
   }
 }
 
-async function resend($, draft, text) {
+async function resend($, draft, text, current) {
+  if (!current()) return $.ui.log("Image not sent.")
   // Claude Code puts a dropped prompt back in the input box. Clear it unless the user has edited it.
   const restored = (await $.prompt.read()).text === draft
   if (restored) await $.prompt.fill({ text: "", mode: "replace" })
@@ -301,8 +293,10 @@ export function register(on) {
   let images // "ask" or "auto" under --images
   on("session.attach", async ($, e, next) => {
     shared = true
+    state.images.clear()
     const active = broker
     broker = undefined
+    if (images) await $.env.set("APG_IMAGES_PID", undefined)
     await closeTasks($, active)
     return next(e)
   })
@@ -310,6 +304,8 @@ export function register(on) {
     const active = broker
     broker = undefined
     state = newSession(state.dictionary)
+    // Without this Mod nothing masks an image, so guard.py has to block Read again.
+    if (images && e.reason === "unload") await $.env.set("APG_IMAGES_PID", undefined)
     // /clear does not fire session.start again. Keep only the empty SSH
     // broker after it confirms disposal of all task values and approvals.
     if (e.reason === "clear" && active?.ssh && !shared) {
@@ -334,8 +330,17 @@ export function register(on) {
       shared = true
     }
     await $.command.register({ name: "privacy", description: "Check the local privacy filter" })
-    images = !shared && !headless && /^(ask|auto):/.exec(await $.env.get("APG_IMAGES"))?.[1]
-    if (images) await registerImages($)
+    images = undefined
+    const [, mode, pid] = /^(ask|auto):(\d+)$/.exec(await $.env.get("APG_IMAGES")) || []
+    if (mode && !shared && !headless) {
+      await $.tool.register({
+        name: "view_masked_image", isDeferred: false,
+        description: "View the locally masked copy of an image. Use the id from the user's message or a tool result.",
+        inputSchema: { type: "object", properties: { image: { type: "string" } }, required: ["image"], additionalProperties: false },
+      })
+      images = mode
+      await $.env.set("APG_IMAGES_PID", pid)
+    }
     if (!shared && await $.env.get("APG_TASK_BROKER")) {
       let pending
       try {
@@ -378,7 +383,7 @@ export function register(on) {
     const data = state.images.get(e.image)
     return data ? { result: "masked copy", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }
       : { deny: "Masked copy unavailable. Ask the user to attach the image again, or read it again." }
-  }).catch(() => ({ deny: "Masked copy unavailable. Ask the user to attach the image again." }))
+  })
   on("command.run", { command: "ssh-revoke" }, async ($, e) => {
     const active = broker
     if (!active?.ssh) return { text: "SSH unavailable.", isTextDisplayOnly: true }
@@ -426,10 +431,10 @@ export function register(on) {
 
   on("prompt.submit", async ($, e, next) => {
     if (e.attachments?.length) {
-      if (shared || headless || e.command || e.isMeta || e.attachments.some(a => a.type !== "image") || !images)
-        return { drop: "Attachments withheld, masked copies included. Paste the text, or restart with --images to mask PNG and JPEG images." }
+      if (!images || shared || e.command || e.isMeta || e.attachments.some(a => a.type !== "image"))
+        return { drop: "Attachments withheld, masked copies included. Paste the text. Only PNG and JPEG images can be masked and sent, from a local terminal started with --images." }
       const session = state
-      return maskImages($, session, e, images === "auto", () => session === state && !shared)
+      return maskImages($, session, e, images === "auto", () => session === state && !shared && !next.signal?.aborted)
     }
     const [text, ...context] = await filter($, state, [e.text, ...(e.context || [])])
     if ((e.command || e.isMeta) && text !== e.text) return refused("command")
@@ -503,12 +508,14 @@ export function register(on) {
     async ($, e, next) => {
       if (e.door === "tool-result" && e.origin?.kind === "tool" && e.origin.tool === VIEW) return next(e)
       const texts = []
+      const sources = []
       const original = e.message.content
       const session = state
-      const notes = images && !shared && e.door === "tool-result"
-        ? await toolImages($, session, original, images === "auto", () => session === state && !shared) : []
-      rewrite(original, text => { texts.push(text); return text })
-      const safe = texts.length ? await filter($, state, texts, e.door === "tool-result") : []
+      rewrite(original, text => { texts.push(text); return text }, block => { sources.push(block.source?.data); return "" })
+      const safe = texts.length ? await filter($, session, texts, e.door === "tool-result") : []
+      // After the text, so that nobody checks an image in a result that is withheld anyway.
+      const notes = sources.length && images && !shared && e.door === "tool-result"
+        ? await toolImages($, session, sources, images === "auto", () => session === state && !shared && !next.signal?.aborted) : []
       let i = 0
       let n = 0
       const content = rewrite(original, () => safe[i++], () => notes[n++] ?? withheld("format"))

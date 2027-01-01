@@ -1,6 +1,6 @@
 {
   "name": "agent-privacy-guard",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "author": {"name": "BFNOC"},
   "description": "Filter text locally, restore dictionary labels on screen and run approved SSH or development tasks."
 }

@@ -41,12 +41,14 @@ Images are refused by default, masked copies included. Start Claude from a local
 With `--images`:
 
 1. Attach an image and press Enter, or let Claude read one. Local OCR takes several seconds per image.
-2. Open the PNG path shown in the question. Check for missed text, small print, faces and QR codes. `NOTHING MASKED` means no sensitive text was recognized, so the copy shows everything in the original.
-3. Choose `Send this copy`. Any other answer sends nothing. An attached image returns to the input box with its prompt. For a tool result, Claude is told that you declined and keeps the text beside the image.
+2. Open the PNG path shown in the question. Check for missed text, small print, faces and QR codes. Edits to this file are not sent. To cover more, cancel and attach your own edited image. `NOTHING MASKED` means no sensitive text was recognized or your [masking settings](#choose-a-masking-profile) allow it, so the copy shows everything in the original.
+3. Choose `Send this copy`. Enter picks `Cancel`, which sends nothing. So does any other answer. An attached image returns to the input box with its prompt. For a tool result, Claude is told that you declined and keeps the text beside the image.
 
-Claude Code lets a hook read an attached image but not replace it. The Mod drops the original prompt, then sends its masked text with an image id. Claude reads the checked copy through `view_masked_image`. This also works while Claude is replying. In a tool result, the Mod replaces the image with such an id. The copy is a new PNG without the source metadata. The Mod deletes its file after your answer, or at once with `auto`, and keeps the last 16 sent copies in memory. After a restart, attach an image again if Claude needs another look.
+Claude Code lets a hook read an attached image but not replace it. The Mod drops the original prompt, then sends its masked text with an image id. Claude reads the checked copy through `view_masked_image`. This also works while Claude is replying. In a tool result, the Mod replaces the image with such an id. The copy is a new PNG without the source metadata. The Mod deletes its file after your answer, or at once with `auto`, and keeps the last 64 sent copies in memory. After a restart or `/clear`, attach an image again if Claude needs another look. Copies already in a conversation stay there. Resuming it sends them again, even without `--images`. A custom subagent with a fixed tool list also needs `mcp__agent-privacy-guard__view_masked_image`. In a prompt with an image, `@file` mentions are not expanded.
 
-Claude Code stores the original in its own local folders as soon as you paste it or a tool returns it, before any hook runs. The Mod cannot prevent or remove that file. PDFs and other image formats remain refused. So do images over 4 MiB, sessions without a local terminal and sessions with an attached client.
+Claude Code stores the original in its own local folders as soon as you paste it or a tool returns it, before any hook runs. The Mod cannot prevent or remove that file. **Other plugins with a `PostToolUse` hook receive the original of an image that Claude reads**, because masking happens after those hooks. Check that such plugins do not send images elsewhere.
+
+PDFs, other image formats and `@file` mentions of images remain refused. So do images under 32 or over 4096 pixels on a side, over 8 megapixels or over 4 MiB, sessions without a local terminal and sessions with an attached client. A photo saved as JPEG can exceed 4 MiB once it is masked and stored as PNG.
 
 ## SSH tasks
 
@@ -115,7 +117,7 @@ A failed check never passes the original on. Withheld content and refused prompt
 | `the private dictionary is missing, unreadable or invalid` | Check the file, then restart. |
 | `the filter engine, its queue or Docker failed or rejected the request` | Check Docker and the installed image. |
 | `this session has too many display labels, use /clear` | Run `/clear`. |
-| `this content format cannot be checked` | Convert images, documents or audio to text locally. |
+| `this content format cannot be checked` | Convert documents or audio to text locally. For images, see the [supported formats and sizes](#masked-images). |
 | `sensitive text in a command or automatic message cannot be masked` | Remove the sensitive text. |
 | `an earlier context scan failed, ...` | Fix the reason that follows, then restart. |
 | `unknown error` | The cause was not recognized. Run `/privacy`. |

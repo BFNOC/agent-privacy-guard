@@ -219,7 +219,7 @@ def images(part):
         return any('"type": "image"' in body and "guard-agent-fixture" not in body for body in bodies)
 
     def declined():
-        return "declined to share" in json.dumps(calls)
+        return "was not shared" in json.dumps(calls)
 
     def stop(pid, fd):
         os.kill(pid, signal.SIGTERM)
@@ -236,7 +236,7 @@ def images(part):
         approved = set()
         calls.clear()
         pid, fd = start()
-        paste(fd, "image-off", "restart with --images")
+        paste(fd, "image-off", "started with --images")
         assert not calls
         stop(pid, fd)
     pid, fd = start("--images", "auto" if part == "auto" else "ask")
@@ -244,11 +244,30 @@ def images(part):
         if part == "auto":
             send(fd, "/privacy", "sent without review")
             calls.clear()
-            # A client started inside the session inherits the variable, but its own Read stays blocked.
-            r = subprocess.run(base + ["-p", "--allowedTools", "Read"], input="guard-shot-fixture", text=True,
-                               capture_output=True, timeout=60, env=dict(os.environ, APG_IMAGES=f"auto:{pid}"))
-            assert r.returncode == 0 and len(calls) == 2 and not sent_images(), (r, len(calls), len(sent_images()))
-            print("PASS inherited setting does not open Read in another client", flush=True)
+            # Claude itself starts another client with exec. That client inherits the variables, but its Read stays blocked.
+            send(fd, "guard-nested-fixture", "Do you want to proceed")
+            os.write(fd, b"\r")
+            def nested():
+                return [call for call in calls if "guard-nested-fixture" not in json.dumps(call["messages"]) and call.get("tools")]
+            settle(fd, "nested", lambda: len(nested()) == 2)
+            assert "tool_result" in json.dumps(nested()[1]["messages"]) and not sent_images()
+            print("PASS inherited setting does not open Read in a client started by Claude", flush=True)
+            # Interrupting while an image is being masked sends nothing, now or later.
+            for name in ("paste", "shot"):
+                calls.clear()
+                if name == "paste":
+                    os.write(fd, b"\x1b[200~" + str(home / "shot.png").encode() + b"\x1b[201~")
+                    drain(fd, 5, "[Image #")
+                os.write(fd, b" interrupted" if name == "paste" else b"guard-shot-fixture")
+                drain(fd, .4)
+                os.write(fd, b"\r")
+                drain(fd, 2)
+                os.write(fd, b"\x1b")
+                drain(fd, 10)
+                os.write(fd, b"\x15")  # the interrupted prompt returns to the input box
+                drain(fd, .5)
+                assert not sent_images() and not list(folder.iterdir()), name
+            print("PASS Escape while masking sends no image", flush=True)
             for name in ("paste", "shot", "screen", "pair", "agent"):
                 calls.clear()
                 if name == "paste":
@@ -273,7 +292,7 @@ def images(part):
                 assert copy.read_bytes() != original and set(sent_images()) <= approved
                 approved.add(base64.b64encode(copy.read_bytes()).decode())
                 copy.write_bytes(original)  # a change after the check must not be sent
-                os.write(fd, b"\r")
+                os.write(fd, b"2")
                 drain(fd, 25, "TEST_OK")
                 drain(fd, 2)
                 assert calls, name
@@ -281,7 +300,7 @@ def images(part):
                 assert text.split()[0] in body and set(sent_images()) == approved, (name, len(sent_images()))
                 assert not list(folder.iterdir())
                 print("PASS real image paste " + name + ", only the checked copy sent", flush=True)
-            for key in (b"2", b"\x1b"):
+            for key in (b"\r", b"\x1b"):  # Enter picks Cancel
                 calls.clear()
                 paste(fd, "cancelled", "Send this copy")
                 os.write(fd, key)
@@ -297,32 +316,32 @@ def images(part):
                 send(fd, "guard-" + name + "-fixture", "Send this copy")
                 copy, = folder.iterdir()
                 assert base64.b64encode(copy.read_bytes()).decode() in approved and set(sent_images()) <= approved
-                os.write(fd, b"\r")
+                os.write(fd, b"2")
                 settle(fd, name, viewed)
                 assert "view_masked_image: " in check_requests() and set(sent_images()) == approved, name
                 calls.clear()
                 send(fd, "guard-" + name + "-fixture", "Send this copy")
-                os.write(fd, b"2")
+                os.write(fd, b"1")
                 settle(fd, name, declined)
                 check_requests()
                 assert set(sent_images()) == approved, name
             # Two parallel Read calls: each copy gets its own question, and the answers stay apart.
             calls.clear()
             send(fd, "guard-pair-fixture", "Send this copy")
-            os.write(fd, b"\r")
+            os.write(fd, b"2")
             drain(fd, 90, "Send this copy")
             drain(fd, .55)
-            os.write(fd, b"2")
+            os.write(fd, b"1")
             settle(fd, "pair", lambda: viewed() and declined())
             check_requests()
             bodies = [json.dumps(call["messages"]) for call in calls if call.get("tools")]
-            for mark in ("declined to share", '"type": "image"'):
+            for mark in ("was not shared", '"type": "image"'):
                 assert bodies[-1].count(mark) == bodies[0].count(mark) + 1, mark
             assert set(sent_images()) == approved and not list(folder.iterdir())
             calls.clear()
             send(fd, "guard-agent-fixture", "Send this copy")
             assert set(sent_images()) <= approved
-            os.write(fd, b"\r")
+            os.write(fd, b"2")
             settle(fd, "agent", subagent)
             check_requests()
             assert set(sent_images()) == approved

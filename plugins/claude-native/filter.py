@@ -23,7 +23,10 @@ TOKEN = re.compile(r"\{\{TEMP_[a-z2-7]{16}\}\}")
 TERM = re.compile(r"\{\{TERM_[a-z2-7]{8}\}\}")
 engine = runpy.run_path(str(ROOT / "privacy"))
 # Exit codes that hooks/register.js turns into fixed text. Any other failure exits with 1.
-SIZE, CHANGED, DICTIONARY, ENGINE = 10, 11, 12, 13
+SIZE, CHANGED, DICTIONARY, ENGINE, FORMAT = 10, 11, 12, 13, 14
+# Fixed worker replies with a cause of their own.
+CAUSES = {"invalid dictionary": DICTIONARY, "too much recognized text": SIZE, "expected PNG or JPEG": FORMAT,
+          "unsupported dimensions": FORMAT, "invalid image": FORMAT}
 
 
 class Refused(Exception):
@@ -81,18 +84,31 @@ def issue_labels(raw, text, hits, words):
     return [TERM.sub(lambda m: replacements.get(m[0], m[0]), text), spans]
 
 
+def image_name(words):
+    # The id stays in the conversation. Letters only, so no rule reads it as a number or an address, and
+    # without any dictionary entry, which would stop every later step.
+    for _ in range(100):
+        name = "".join(secrets.choice("bcdfghjkmnpqrstvwxz") for _ in range(8))
+        if not any(word in name for word in words):
+            return name
+    raise ValueError
+
+
 def handle(obj):
     data = dictionary()
     disabled = engine["policy"]()
     signature = hashlib.sha256(data).hexdigest() if data else ""
     if obj.get("dictionary", signature) != signature:
         raise Refused(CHANGED)
+    words = {s.strip().casefold() for s in data.decode("utf-8-sig").splitlines()
+             if s.strip() and not s.lstrip().startswith("#")}
+
     def ask(name, *args, **options):
         try:
             result = engine[name](*args, **options)
         except (OSError, EOFError, ValueError, subprocess.SubprocessError, SystemExit) as error:
-            # Compare with one fixed worker reply. Never pass the message on.
-            raise Refused(DICTIONARY if str(error) == "invalid dictionary" else ENGINE)
+            # Only look the message up. Never pass it on.
+            raise Refused(CAUSES.get(str(error), ENGINE))
         if data != dictionary():
             raise Refused(CHANGED)
         return result
@@ -110,8 +126,7 @@ def handle(obj):
         engine["private_dir"](folder)
         folder /= "masked"
         engine["private_dir"](folder)
-        # The model sees this name. Letters only, so no rule reads it as a number or an address.
-        path = folder / ("".join(secrets.choice("bcdfghjkmnpqrstvwxz") for _ in range(8)) + ".png")
+        path = folder / (image_name(words) + ".png")
         with path.open("xb") as file:
             file.write(image)
         return {"path": str(path), "masked": masked}
@@ -139,8 +154,6 @@ def handle(obj):
         raise ValueError
     if len(texts) > 128 or sum(len(t.encode()) for t in texts) > limit:
         raise Refused(SIZE)
-    words = {s.strip().casefold() for s in data.decode("utf-8-sig").splitlines()
-             if s.strip() and not s.lstrip().startswith("#")}
     results = scan(texts, model)
     rows = [issue_labels(raw, text, hits, words) for raw, (text, hits) in zip(texts, results)]
     return {"dictionary": signature, "rows": rows, "unmasked": disabled}

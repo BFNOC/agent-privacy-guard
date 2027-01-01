@@ -61,7 +61,7 @@ def check_settings(env):
         if settings.is_file():
             try:
                 config_data = json.loads(settings.read_text(encoding="utf-8-sig"))
-                if "APG_UNMASK" in (config_data.get("env") or {}):
+                if {"APG_UNMASK", "APG_IMAGES", "APG_IMAGES_PID"} & set(config_data.get("env") or {}):
                     raise SystemExit("Set masking options in privacy.json or the launcher, outside Claude settings.")
                 disabled = config_data.get("disableAllHooks")
             except (AttributeError, TypeError, ValueError):
@@ -75,6 +75,7 @@ def setup(agent, plugin, preview):
     env.pop("APG_PREPARED_SHA256", None)
     env.pop("APG_TASK_BROKER", None)
     env.pop("APG_IMAGES", None)
+    env.pop("APG_IMAGES_PID", None)
     cmd = [agent]
     if agent == "claude":
         for path in ("guard.py", "hooks/hooks.json", ".claude-plugin/plugin.json"):
@@ -157,7 +158,7 @@ def native(agent, plugin=PLUGIN, preview=HERE, tasks=None, ssh=False, images=Non
         if tasks is not None or ssh:
             env["APG_TASK_BROKER"] = broker["start"](profile, env)
         if images:
-            # exec keeps this PID, so guard.py can tell this client from one started inside it.
+            # exec keeps this PID. The Mod hands it to guard.py as APG_IMAGES_PID once it masks images.
             env["APG_IMAGES"] = f"{images}:{os.getpid()}"
     print("Only selected native events are covered. Local history may keep the original.", file=sys.stderr)
     os.execvpe(cmd[0], cmd, env)

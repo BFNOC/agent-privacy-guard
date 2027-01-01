@@ -18,7 +18,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 # A client session that runs this suite exports its own masking settings.
-for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS"):
+for name in ("APG_UNMASK", "APG_REQUIRE_ENGINE", "APG_REQUIRE_WORDS", "APG_IMAGES", "APG_IMAGES_PID"):
     os.environ.pop(name, None)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,7 +116,7 @@ if client == "claude" and flags.count("--plugin-dir") == 2:
     assert "APG_PREPARED_SHA256" not in os.environ
     assert ("APG_TASK_BROKER" in os.environ) == ("EXPECT_SSH" in os.environ)
     mode = os.environ.get("EXPECT_IMAGES")
-    assert os.environ.get("APG_IMAGES") == (mode and f"{mode}:{os.getpid()}")
+    assert os.environ.get("APG_IMAGES") == (mode and f"{mode}:{os.getpid()}") and "APG_IMAGES_PID" not in os.environ
     if "EXPECT_SSH" in os.environ:
         import subprocess
         def call(body):
@@ -188,7 +188,7 @@ else:
         try:
             for extra in ([], ["--ssh-task"], ["--images"], ["--images", "ask"], ["--images", "auto"]):
                 # An inherited APG_IMAGES must not enable the feature.
-                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"], APG_IMAGES="auto:1")
+                env = dict(os.environ, HOME=str(home), PATH=f"{home}:" + os.environ["PATH"], APG_IMAGES="auto:1", APG_IMAGES_PID="1")
                 if extra == ["--ssh-task"]:
                     env["EXPECT_SSH"] = "1"
                 elif extra:
@@ -278,7 +278,8 @@ else:
         run("claude", "--native", ok=False, TEST_VERSION="2.1.200")
         settings = home / ".claude/settings.json"
         settings.parent.mkdir()
-        for invalid in ('{"disableAllHooks":true}', '{"env":{"APG_UNMASK":"password"}}', '{"env":1}'):
+        for invalid in ('{"disableAllHooks":true}', '{"env":{"APG_UNMASK":"password"}}', '{"env":{"APG_IMAGES":"auto:1"}}',
+                        '{"env":{"APG_IMAGES_PID":"1"}}', '{"env":1}'):
             settings.write_text(invalid)
             run("claude", ok=False)
             run("claude", "--native", ok=False)
@@ -357,12 +358,21 @@ else:
                 assert review.crop(tuple(box)).getextrema() == ((0, 0),) * 3, field
         for copy in copies:
             copy.unlink()
-        bridge({"image": base64.b64encode(b"corrupt").decode()}, code=13)
+        # A wrong format or size is not an engine failure.
+        for size, kind in (((180, 100), "GIF"), ((16, 16), "PNG"), ((4097, 40), "PNG")):
+            wrong = io.BytesIO()
+            Image.new("RGB", size, "white").save(wrong, kind)
+            bridge({"image": base64.b64encode(wrong.getvalue()).decode()}, code=14)
+        bridge({"image": base64.b64encode(b"corrupt").decode()}, code=14)
         bridge({"image": "not base64!"}, code=1)
         bridge({"image": "A" * (7 << 20)}, code=10)
         bridge({"image": base64.b64encode(sample_png).decode(), "dictionary": "changed"}, code=11)
         ids = ["".join(random.choices("bcdfghjkmnpqrstvwxz", k=8)) for _ in range(200)]
         assert bridge({"audit": ["before answering: " + name + ", " + name + "]" for name in ids]})["allowed"]
+        # An id that contains a dictionary entry would stop every later step.
+        short = {a + b for a in "bcd" for b in "bcdfghjkmnpqrstvwxz"}
+        image_name = runpy.run_path(str(module.parents[1] / "filter.py"))["image_name"]
+        assert not any(w in name for name in [image_name(short) for _ in range(200)] for w in short)
         print("PASS image copies for review, masked and unmasked, metadata removed, invalid input refused")
         # A notice stays in the history. If the rules flagged it, every later step would stop.
         notices = re.findall(r'^  \w+: "(.+)",$', module.read_text(), re.M)

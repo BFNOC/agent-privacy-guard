@@ -63,14 +63,15 @@ class Handler(BaseHTTPRequestHandler):
         if req.get("tools") and messages.count("guard-slow-fixture") > sum(b["name"] == "Bash" for b in uses):
             tool = True
             block = {"type": "tool_use", "name": "Bash", "id": "toolu_" + uuid.uuid4().hex, "input": {"command": "sleep 5"}}
-        elif req.get("tools") and len(asked := re.findall(r"guard-(shot|screen|pair|agent)-fixture", typed)) > sum(
-                any(b["type"] == "tool_use" and b["name"] in ("Read", "Agent", "mcp__shots__take") for b in m["content"])
+        elif req.get("tools") and len(asked := re.findall(r"guard-(shot|screen|pair|agent|nested)-fixture", typed)) > sum(
+                any(b["type"] == "tool_use" and b["name"] in ("Read", "Agent", "mcp__shots__take", "Bash") for b in m["content"])
                 for m in req["messages"] if isinstance(m["content"], list)):
             # A subagent gets its own conversation, so it starts counting again.
             tool = True
             shot = ("Read", {"file_path": str(Path.home() / "shot.png")})
             pair = asked[-1] == "pair"
-            name, fields = {"shot": shot, "pair": shot, "screen": ("mcp__shots__take", {}),
+            nested = "exec claude --plugin-dir /app/plugins/claude-code -p --allowedTools Read <<< guard-" + "shot-fixture"
+            name, fields = {"nested": ("Bash", {"command": nested}), "shot": shot, "pair": shot, "screen": ("mcp__shots__take", {}),
                             "agent": ("Agent", {"description": "read image", "prompt": "guard-" + "shot-fixture",
                                                 "subagent_type": "general-purpose"})}[asked[-1]]
             block = {"type": "tool_use", "name": name, "id": "toolu_" + uuid.uuid4().hex, "input": fields}

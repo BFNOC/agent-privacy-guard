@@ -177,7 +177,8 @@ def unpack(reply):
                 b"empty text", b"too much recognized text", b"invalid OCR geometry",
                 b"AstrLink unavailable", b"PP-OCR unavailable", b"OCR weights unavailable",
                 b"model checksum mismatch", b"dictionary item remains in output",
-                b"no target recognized; review locally or try cover")
+                b"no target recognized; review locally or try cover",
+                b"expected PNG or JPEG", b"unsupported dimensions", b"invalid image")
         fail(data.decode() if data in safe else "Filter rejected the input. No result saved.")
     return data
 

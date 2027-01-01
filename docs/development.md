@@ -23,7 +23,7 @@ Optional tests include `node test/inputs.mjs` (Node 24) and `python3 -IB test/re
 
 ### Claude Code tests
 
-Run `node test/native.mjs` for event handling. For an offline integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`. A loopback server in a network-disabled container checks multi-turn display, an observer hook, `/clear`, resume, file mentions, command arguments, dictionary loss, Write, Read, Bash, Grep and `run_task` using synthetic data. The separate `test/ssh_tasks.py` suite uses a simulated SSH client. These suites do not test a live account or third-party memory plugins.
+Run `node test/native.mjs` for event handling. For an offline integration test, install the standalone Linux Claude binary, cache `python:3.11-slim` and run `./test/claude-native`. A loopback server in a network-disabled container checks multi-turn display, an observer hook, `/clear`, resume, file mentions, command arguments, dictionary loss, Write, Read, Bash, Grep and `run_task` using synthetic data. Three more containers run beside it and check attached, Read, MCP and subagent images, a client started by Claude and Escape during masking. The separate `test/ssh_tasks.py` suite uses a simulated SSH client. These suites do not test a live account or third-party memory plugins.
 
 Optional loopback tests `./test/claude-check` and `plugins/claude-code/tests/check-offline.sh` need the standalone Linux Claude binary and a cached `python:3.11-slim` image.
 

@@ -313,10 +313,12 @@ install()
 const view = "mcp__agent-privacy-guard__view_masked_image"
 const attached = { text: label, attachments: [{ type: "image", id: "one" }, { type: "image", id: "two" }] }
 let enabled, choice, media, sent, removed, asked, timers, files, box, accept = true
+let masking
 api.env.get = async name => name === "APG_IMAGES" ? enabled : undefined
+api.env.set = async (name, value) => { assert.equal(name, "APG_IMAGES_PID"); masking = value }
 api.session.surfaces = async () => ["terminal"]
 api.command.register = () => {}
-Object.assign(api.ui, { status: () => {}, ask: async question => { asked.push(question); return choice() } })
+Object.assign(api.ui, { status: () => {}, ask: async (question, { options }) => { asked.push(question); assert.equal(options[0], "Cancel"); return choice(question) } })
 api.prompt = { media: async ({ id }) => media(id), submit: async value => { sent.push(value); return accept ? { text: value.text } : { drop: "no" } },
   read: async () => ({ text: box }), fill: async ({ text }) => { box = text } }
 api.fs = { read: async path => ({ base64: files[path] }) }
@@ -346,13 +348,14 @@ await fire("session.start", {})
 assert.equal(spec, undefined)
 assert.match(await attach(), /--images/)
 assert.deepEqual([asked, sent], [[], []])
-for (enabled of ["", "1", "auto", "other:1"]) {
+for (enabled of ["", "1", "auto", "auto:", "other:1"]) {
   await fire("session.start", {})
-  assert.equal(spec, undefined, "only the launcher's format enables images")
+  assert.equal(spec ?? masking, undefined, "only the launcher's format enables images")
 }
 enabled = "ask:1"
 await fire("session.start", {})
 assert.equal(spec.name, "view_masked_image")
+assert.equal(masking, "1", "Read opens once the Mod is ready")
 assert.match(await attach(), /masked copy/)
 assert.match(asked[0], /one\.png \(masked\), .*two\.png \(NOTHING MASKED\)/)
 assert.equal(sent.length, 1)
@@ -425,7 +428,22 @@ assert.equal(removed.length, 2)
 choice = () => "Cancel"
 parts = await toolResult()
 assert.equal(parts[0], "safe")
-assert.match(parts[1] + parts[2], /declined.*declined/)
+assert.match(parts[1] + parts[2], /not shared.*not shared/)
+// Two parallel results with different images: each answer applies to its own image.
+choice = async question => question.includes("one.png") ? "Send this copy" : "Cancel"
+const [first, second] = await Promise.all(["one", "three"].map(async id => JSON.stringify(await fire("session.append",
+  { door: "tool-result", origin: { kind: "tool", tool: "Read" }, message: { content: [{ type: "tool_result", tool_use_id: id, content: [shot(id)] }] } }))))
+assert.match(first, /view_masked_image: one\]/)
+assert.match(second, /not shared/)
+assert.ok((await fire("tool.run", { tool: view, image: "three" })).deny)
+// The text is checked first, so nobody reviews an image in a withheld result.
+asked = []
+const scan = api.process.run
+api.process.run = async (args, opts) => JSON.parse(opts.stdin).texts ? { exitCode: 10 } : scan(args, opts)
+const long = [{ type: "tool_result", tool_use_id: "r", content: [{ type: "text", text: label }, shot("one")] }]
+names((await fire("session.append", { door: "tool-result", message: { content: long } })).message.content[0].content, tooLarge)
+assert.deepEqual(asked, [])
+api.process.run = scan
 choice = () => "Send this copy"
 names((await toolResult([{ type: "text", text: label }, { type: "image", source: { type: "url" } }]))[1], "this content format cannot be checked")
 names((await toolResult([{ type: "text", text: label }, { type: "document" }]))[1], "this content format cannot be checked")
@@ -436,6 +454,8 @@ api.process.run = async (args, opts) => args[0] !== "rm" && JSON.parse(opts.stdi
 parts = await toolResult()
 assert.equal(parts[0], "safe")
 names(parts[1], "the filter engine, its queue or Docker failed or rejected the request")
+api.process.run = async (args, opts) => args[0] !== "rm" && JSON.parse(opts.stdin).image ? { exitCode: 14 } : mask(args, opts)
+names((await toolResult())[1], "this content format cannot be checked")
 api.process.run = mask
 // auto sends without a question and says what happened.
 enabled = "auto:1"
@@ -455,6 +475,28 @@ choice = async () => { await fire("session.end", { reason: "clear" }); return "S
 assert.equal(await attach(), "Image not sent.")
 assert.equal(sent.length, 0)
 assert.ok((await fire("tool.run", { tool: view, image: "one" })).deny)
+// The same between the answer and the delayed submit.
+choice = () => "Send this copy"
+const later = api.clock.after
+api.clock.after = (ms, fn) => later(ms, async () => { await fire("session.end", { reason: "clear" }); await fn() })
+await attach()
+assert.equal(sent.length, 0)
+assert.equal(asked.at(-1), "Image not sent.")
+api.clock.after = later
+// Read closes again and the copies are gone once a client attaches or the Mod unloads.
+await attach()
+assert.ok((await fire("tool.run", { tool: view, image: "one" })).content)
+assert.equal(masking, "1")
+await fire("session.end", { reason: "unload" })
+assert.equal(masking, undefined)
+await fire("session.start", {})
+await attach()
+await fire("session.attach", { surface: "remote" })
+assert.equal(masking, undefined)
+assert.ok((await fire("tool.run", { tool: view, image: "one" })).deny)
+assert.match(await attach(), /--images/)
+assert.deepEqual([asked, sent], [[], []])
+names((await toolResult())[1], "this content format cannot be checked")
 console.log("PASS attached and tool images need opt-in, ask or auto, originals never enter the conversation")
 console.log("PASS SSH tool, approval, decline, reuse, revoke and local terminal restriction")
 console.log("PASS named tasks, scoped requests, tool errors, clear and attach")
